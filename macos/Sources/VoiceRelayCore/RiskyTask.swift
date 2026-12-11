@@ -19,7 +19,10 @@ let riskyWords: Set<String> = [
 
 private let yesWords: Set<String> = ["yes", "yeah", "yep", "approve"]
 private let yesPhrases: [[String]] = [["go", "ahead"], ["do", "it"]]
-private let noWords: Set<String> = ["no", "nope", "don't", "dont", "stop"]
+/// Negation and deferral. Any of them in a turn means no, even beside a yes: fail closed.
+private let noWords: Set<String> = [
+    "no", "nope", "not", "don't", "dont", "didn't", "didnt", "never", "later", "wait", "stop", "cancel", "hold",
+]
 
 /// Lowercased words; an apostrophe stays inside a word, so "don't" is one word.
 func spokenWords(_ text: String) -> [String] {
@@ -44,9 +47,10 @@ public func saidYes(_ words: String) -> Bool {
     }
 }
 
-/// True when the operator's words say no: no, nope, don't, stop. Checked before a yes.
+/// True when the operator's words hold a negation or deferral (no, not, never, later, wait, stop,
+/// cancel, hold, any "n't"). Checked before a yes, and wins over it.
 public func saidNo(_ words: String) -> Bool {
-    spokenWords(words).contains(where: noWords.contains)
+    spokenWords(words).contains { noWords.contains($0) || $0.hasSuffix("n't") }
 }
 
 /// A risky task read back to the operator, waiting for their yes.

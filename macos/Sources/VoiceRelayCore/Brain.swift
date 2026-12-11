@@ -86,7 +86,7 @@ public actor Brain {
             if pendingRisky?.target == .session(id) { pendingRisky = nil }
             return .none
         case .progress(let id, let line):
-            progress.append((id, "\(await name(of: id)): \(line)"))
+            progress.append((id, Instructions.progressLine(await name(of: id), line)))
             return .soon
         case .answer(let id, let text):
             let stopped = stopping.contains(id) && text == Self.stoppedAnswer
@@ -109,7 +109,7 @@ public actor Brain {
             items.append(Item(id: id, kind: .typed, text: Instructions.typed(await name(of: id), text)))
             return .none
         case .context(let id, let history):
-            histories[id] = Instructions.capped(history)
+            histories[id] = Instructions.cappedHistory(history)
             return .none
         case .openPanel, .openSettings, .quit:
             return .none
@@ -144,12 +144,10 @@ public actor Brain {
         return lastNarrated.advanced(by: .seconds(settings.narrationSeconds))
     }
 
-    /// Ends an operator turn: adds it to the recap (keeps the last `recapLimit`), and drops a risky
-    /// task an earlier turn asked for when this one said no.
+    /// Ends an operator turn: adds it to the recap (keeps the last `recapLimit`). A risky task lives
+    /// only for the one turn after its read-back: a later turn that did not release it drops it.
     public func record(_ exchange: Exchange) {
-        if let pending = pendingRisky, pending.turn < turn, saidNo(exchange.operatorText) {
-            pendingRisky = nil
-        }
+        if let pending = pendingRisky, pending.turn < turn { pendingRisky = nil }
         turn += 1
         recap.append(exchange)
         if recap.count > Self.recapLimit { recap.removeFirst(recap.count - Self.recapLimit) }
@@ -197,7 +195,7 @@ public actor Brain {
         pendingRisky = nil
         if let pending, pending.isSame(text), await aims(spoken, at: pending) {
             if saidNo(words) { return "not sent: the operator said no" }
-            guard saidYes(words), turn > pending.turn else {
+            guard saidYes(words), turn == pending.turn + 1 else {
                 if pendingRisky == nil { pendingRisky = pending }
                 return Self.confirmFirst
             }
@@ -294,7 +292,7 @@ public actor Brain {
         }
         pendingRisky = nil
         if !allow || saidNo(words) { return "not sent: the operator said no" }
-        guard saidYes(words), turn > pending.turn else {
+        guard saidYes(words), turn == pending.turn + 1, await aims(spoken, at: pending) else {
             if pendingRisky == nil { pendingRisky = pending }
             return Self.confirmFirst
         }
