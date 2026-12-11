@@ -69,6 +69,14 @@ Next times, `/voice-relay` opens the window, and it connects by itself.
 - Say a long task in one go. Short pauses are fine; the agent waits until you finish.
 - To stop the agent's own speech, just talk. To stop Claude Code, say "stop".
 
+## Menu bar app (macOS)
+
+On macOS you can skip the browser window. A small menu bar app listens for a held key (Fn by
+default), talks to your sessions over ElevenLabs Realtime, and answers permission prompts by voice.
+It is built from source and signed ad hoc. See [macos/README.md](macos/README.md) for the build
+steps, first run, cost and the manual end-to-end check. `/voice-relay classic` goes back to the
+Python server and the browser window described below.
+
 ## Things you can say
 
 | You say | What happens |
