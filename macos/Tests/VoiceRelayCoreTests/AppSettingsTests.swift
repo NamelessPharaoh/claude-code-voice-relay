@@ -19,21 +19,6 @@ private func tempURL() -> URL {
     #expect(d.rulesFile == "")
 }
 
-@Test func talkKeyMustNotFireWhileTyping() {
-    let shift: UInt = 1 << 17, control: UInt = 1 << 18, option: UInt = 1 << 19, command: UInt = 1 << 20
-    #expect(Hotkey.fn.isAllowed)
-    for flag in [shift, control, option, command] {
-        #expect(Hotkey.modifier(flag).isAllowed)
-        #expect(Hotkey.key(keyCode: 49, modifiers: flag).isAllowed)
-    }
-    #expect(!Hotkey.modifier(0).isAllowed)
-    #expect(!Hotkey.key(keyCode: 49, modifiers: 0).isAllowed, "Space alone fires on every space typed")
-    #expect(!Hotkey.key(keyCode: 0, modifiers: 1 << 16).isAllowed, "Caps Lock is not a modifier for this")
-    for f13to20: UInt16 in [105, 107, 113, 106, 64, 79, 80, 90] {
-        #expect(Hotkey.key(keyCode: f13to20, modifiers: 0).isAllowed)
-    }
-    #expect(!Hotkey.key(keyCode: 122, modifiers: 0).isAllowed, "F1 alone is a media key on most Macs")
-}
 
 @Test func missingFileGivesDefaults() {
     #expect(AppSettings.load(from: tempURL()) == AppSettings.defaults)

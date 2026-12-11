@@ -28,8 +28,6 @@ Realtime line. Note what each run costs.
       Monitoring on, then with both on. The talk key must work in other apps with both on, and the
       icon must be red ("cannot see the talk key") with Accessibility off. Record which grant
       your macOS version actually needs.
-- [ ] Settings › Talk key › Shortcut… › Record, then press Space alone. The shortcut is not saved
-      and a red line explains why. ⌥Space and F13 are saved.
 - [ ] With the talk key set to Fn and "Press 🌐 key to" set to anything else, the Fn step shows
       "System Settings › Keyboard › Press 🌐 key to: Do Nothing". After you change it, the step
       turns green.

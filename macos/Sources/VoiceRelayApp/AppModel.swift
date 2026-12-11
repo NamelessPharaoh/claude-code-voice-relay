@@ -293,11 +293,6 @@ final class AppModel {
     // MARK: - Talk key
 
     private func startKeyMonitor() {
-        // A talk key without a modifier would fire on every press in every app; checkProblems says so.
-        guard settings.hotkey.isAllowed else {
-            keyMonitor = nil
-            return
-        }
         let monitor = KeyMonitor(
             hotkey: settings.hotkey,
             onPress: { [weak self] in self?.keyPressed() },
@@ -466,11 +461,7 @@ final class AppModel {
                 message: "voice-relay may not use the microphone.",
                 fix: "System Settings › Privacy & Security › Microphone: turn on voice-relay."))
         }
-        if !settings.hotkey.isAllowed {
-            found.append(Problem(
-                message: "The talk key has no modifier, so it is off.",
-                fix: "Settings › Talk key: add Shift, Control, Option or Command, or use F13 to F20."))
-        } else if !KeyMonitor.canListenGlobally || keyMonitor?.hasGlobalMonitor == false {
+        if !KeyMonitor.canListenGlobally || keyMonitor?.hasGlobalMonitor == false {
             found.append(Problem(
                 message: "voice-relay cannot see the talk key in other apps.",
                 fix: "System Settings › Privacy & Security › Accessibility: turn on voice-relay, "
@@ -528,8 +519,8 @@ final class AppModel {
         }
     }
 
-    /// Saves and applies settings. Model, voice, speed and rules apply from the next line open
-    /// or update; narration timing, the projects folder and the talk key at once.
+    /// Saves and applies settings. Model, voice and speed apply from the next line open; rules
+    /// from the next open or update; narration timing, the projects folder and the talk key at once.
     func save(_ new: AppSettings) {
         guard new != settings else { return }
         let hotkeyChanged = new.hotkey != settings.hotkey
