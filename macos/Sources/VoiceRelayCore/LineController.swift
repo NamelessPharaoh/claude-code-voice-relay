@@ -1,0 +1,436 @@
+import Foundation
+
+/// The part of a Realtime connection the line controller drives. `RealtimeConnection` is one;
+/// tests use a fake. A line is used for one connection: the controller makes a new one per open.
+public protocol Line: Sendable {
+    var events: AsyncStream<ServerEvent> { get }
+    func open(instructions: String, tools: [ToolSpec], voice: String) async throws
+    func update(instructions: String) async throws
+    func appendAudio(_ pcm: Data) async
+    func commitAudio() async
+    /// Asks for the reply to the committed turn.
+    func respond() async
+    func nudgeNews() async
+    func sendToolResult(callId: String, output: String) async
+    func cancelResponse() async
+    func close() async
+}
+
+extension RealtimeConnection: Line {}
+
+/// Microphone and speaker. Captured audio (PCM16 mono 24 kHz) goes to `LineController.audio(_:)`.
+public protocol AudioIO: Sendable {
+    func startCapture() async throws
+    func stopCapture() async
+    func play(_ pcm: Data) async
+    func flushPlayback() async
+}
+
+public protocol ChimePlayer: Sendable {
+    func playOpen() async
+    func playClose() async
+}
+
+/// What the UI shows about the line.
+public struct LineStatus: Equatable, Sendable {
+    public var phase: LineController.Phase
+    /// What the voice says in the current reply.
+    public var caption: String
+    /// Why the line closed or failed to open, until it opens again.
+    public var error: String?
+}
+
+/// Owns the Realtime connection: opens it on talk or for news, streams the microphone, plays the
+/// replies, runs tool calls through the brain, and closes it once the conversation goes quiet.
+///
+/// Turns are push-to-talk: key up commits the audio and asks for the reply. A reply that called a
+/// tool continues with the tool result; the line counts the replies it asked for, and is idle once
+/// every one ended and the operator is not talking. `tick()` closes an idle line after the grace
+/// period and tells progress news that became due.
+public actor LineController {
+    public enum Phase: Equatable, Sendable {
+        case closed, opening
+        case open(talking: Bool)
+        case speaking
+        case closing
+    }
+
+    private enum Connection { case closed, opening, open, closing }
+
+    private let makeLine: @Sendable () -> any Line
+    private let brain: Brain
+    private let settings: AppSettings
+    private let audioIO: any AudioIO
+    private let chimes: any ChimePlayer
+    private let clock: any Clock
+
+    private var connection = Connection.closed
+    private var line: (any Line)?
+    /// Bumped when a line is made or dropped, so a dropped line's events and late awaits are ignored.
+    private var generation = 0
+    private var consumer: Task<Void, Never>?
+    private var buffer = PreBuffer()
+
+    /// The talk key is down.
+    private var talking = false
+    /// A talk turn began and is not committed yet.
+    private var turnPending = false
+    /// The operator's words of the current turn, for tools that check what they said.
+    private var words = ""
+    /// Replies asked for (`response.create`) whose `response.done` has not come yet.
+    private var expectedDones = 0
+    /// The reply chain was started by the news nudge: tool calls in it are refused.
+    private var duringNews = false
+    /// Model audio of the current reply is playing.
+    private var speaking = false
+    /// The operator cut the reply off: its output is dropped until its `response.done`.
+    private var cancelled = false
+    private var idleSince: ContinuousClock.Instant?
+
+    private var muted = false
+    /// News to tell now is waiting for the operator's turn, the open line, or an unmute.
+    private var pendingNews = false
+    /// The last open failed: news does not open the line again until new news or a press.
+    private var holdNewsOpen = false
+
+    private var caption = ""
+    private var error: String?
+
+    public init(
+        line: @escaping @Sendable () -> any Line, brain: Brain, settings: AppSettings, audio: any AudioIO,
+        chimes: any ChimePlayer, clock: any Clock = SystemClock()
+    ) {
+        makeLine = line
+        self.brain = brain
+        self.settings = settings
+        audioIO = audio
+        self.chimes = chimes
+        self.clock = clock
+    }
+
+    public var phase: Phase {
+        switch connection {
+        case .closed: return .closed
+        case .opening: return .opening
+        case .closing: return .closing
+        case .open: return speaking && !talking ? .speaking : .open(talking: talking)
+        }
+    }
+
+    public var status: LineStatus { LineStatus(phase: phase, caption: caption, error: error) }
+
+    // MARK: - Operator
+
+    /// Key down: opens the line if needed (buffering the microphone meanwhile), or cuts off the voice.
+    public func talkStarted() async {
+        talking = true
+        turnPending = true
+        words = ""
+        idleSince = nil
+        holdNewsOpen = false
+        var opening: Int?
+        switch connection {
+        case .open:
+            caption = ""
+            await bargeIn()
+        case .opening:
+            break
+        case .closed, .closing:
+            caption = ""
+            opening = beginOpening()
+        }
+        do {
+            try await audioIO.startCapture()
+        } catch {
+            self.error = "Microphone unavailable: \(error.localizedDescription)"
+        }
+        if let opening { await finishOpening(opening) }
+    }
+
+    /// Key up: commits the turn and asks for the reply (once the line is open).
+    public func talkStopped() async {
+        guard talking else { return }
+        talking = false
+        await audioIO.stopCapture()
+        switch connection {
+        case .open:
+            if turnPending && !talking { await endTurn() }
+        case .opening:
+            break
+        case .closed, .closing:
+            turnPending = false
+        }
+    }
+
+    /// A microphone chunk, PCM16 mono 24 kHz.
+    public func audio(_ chunk: Data) async {
+        switch connection {
+        case .opening where turnPending:
+            buffer.append(chunk)
+        case .open where talking:
+            await line?.appendAudio(chunk)
+        default:
+            break
+        }
+    }
+
+    /// The operator's final words for the turn, from the on-device transcriber. Ends the turn in
+    /// the brain's recap, and is what tool calls of this turn check.
+    public func operatorTranscript(_ text: String) async {
+        words = text
+        await brain.record(Exchange(operatorText: text, assistantText: ""))
+    }
+
+    public func setMuted(_ on: Bool) async {
+        muted = on
+        if !on { await deliverNews() }
+    }
+
+    // MARK: - News and time
+
+    /// The brain kept news of this urgency. `now` is told as soon as the line is free; `soon` once
+    /// the brain's narration interval passed.
+    public func news(_ urgency: NewsUrgency) async {
+        switch urgency {
+        case .none: return
+        case .soon: break
+        case .now: pendingNews = true
+        }
+        holdNewsOpen = false
+        await deliverNews()
+    }
+
+    /// Call periodically: closes the line after the idle grace, and tells news that became due.
+    public func tick() async {
+        if connection == .open, !talking, expectedDones == 0, let idleSince,
+           clock.now >= idleSince.advanced(by: .seconds(settings.idleGraceSeconds)) {
+            await closeLine()
+            return
+        }
+        await deliverNews()
+    }
+
+    // MARK: - Opening and closing
+
+    /// Makes the line and starts reading its events. The caller then awaits `finishOpening`.
+    private func beginOpening() -> Int {
+        generation += 1
+        let gen = generation
+        let line = makeLine()
+        self.line = line
+        connection = .opening
+        buffer = PreBuffer()
+        consumer?.cancel()
+        consumer = Task { [weak self] in
+            for await event in line.events {
+                guard let self else { return }
+                await self.handle(event, generation: gen)
+            }
+        }
+        return gen
+    }
+
+    private func finishOpening(_ gen: Int) async {
+        guard let line, generation == gen else { return }
+        let instructions = await brain.instructions()
+        do {
+            try await line.open(instructions: instructions, tools: Brain.tools, voice: settings.voice)
+        } catch {
+            guard generation == gen else { return }
+            holdNewsOpen = true
+            await drop(error: describe(error), chime: false)
+            return
+        }
+        guard generation == gen else { return }
+        error = nil
+        if settings.chimes { await chimes.playOpen() }
+        // Chunks that arrive while draining join the buffer; the line opens once it is empty.
+        while generation == gen {
+            let pending = buffer.drain()
+            if pending.isEmpty { break }
+            await line.appendAudio(pending)
+        }
+        guard generation == gen else { return }
+        connection = .open
+        if talking { return }
+        if turnPending {
+            await endTurn()
+        } else {
+            markIdle()
+            await deliverNews()
+        }
+    }
+
+    /// Idle close: the line was quiet for the grace period.
+    private func closeLine() async {
+        guard connection == .open, let old = line else { return }
+        retire()
+        connection = .closing
+        await old.close()
+        guard connection == .closing else { return }
+        connection = .closed
+        if settings.chimes { await chimes.playClose() }
+        await deliverNews()
+    }
+
+    /// The socket closed under us, or the open failed: back to closed, with the reason.
+    private func drop(error reason: String?, chime: Bool) async {
+        let old = line
+        retire()
+        connection = .closed
+        turnPending = false
+        if let reason { error = reason }
+        await audioIO.flushPlayback()
+        await old?.close()
+        if chime && settings.chimes && connection == .closed { await chimes.playClose() }
+    }
+
+    /// Forgets the current line and every reply in flight.
+    private func retire() {
+        generation += 1
+        consumer?.cancel()
+        consumer = nil
+        line = nil
+        buffer = PreBuffer()
+        expectedDones = 0
+        duringNews = false
+        speaking = false
+        cancelled = false
+        idleSince = nil
+    }
+
+    // MARK: - Turns and replies
+
+    private func endTurn() async {
+        guard let line else { return }
+        turnPending = false
+        idleSince = nil
+        expectedDones += 1
+        await line.commitAudio()
+        await line.respond()
+    }
+
+    /// Cuts the voice off: the operator talks over it. Playback is flushed even after the reply's
+    /// `response.done` (its audio is still queued); a reply still in flight is cancelled.
+    private func bargeIn() async {
+        let inFlight = expectedDones > 0
+        speaking = false
+        if inFlight {
+            cancelled = true
+            // Interrupted news stays in the brain's news block (not told).
+            duringNews = false
+        }
+        await audioIO.flushPlayback()
+        if inFlight { await line?.cancelResponse() }
+    }
+
+    private func markIdle() {
+        if !talking && expectedDones == 0 && connection == .open { idleSince = clock.now }
+    }
+
+    /// Tells kept news when the line is free: no talk, no reply in flight, not muted. Opens the
+    /// line for it when closed.
+    private func deliverNews() async {
+        guard canTellNews else { return }
+        var due = pendingNews
+        if !due, let at = await brain.narrationDue, clock.now >= at { due = true }
+        guard due, canTellNews else { return }
+        switch connection {
+        case .closed:
+            guard !holdNewsOpen else { return }
+            // finishOpening tells the news once the line is open.
+            await finishOpening(beginOpening())
+        case .opening, .closing:
+            return
+        case .open:
+            await nudge()
+        }
+    }
+
+    private var canTellNews: Bool { !muted && !talking && expectedDones == 0 }
+
+    private func nudge() async {
+        guard let line else { return }
+        let gen = generation
+        pendingNews = false
+        // Not idle while the news is prepared: tick() must not close the line under it.
+        idleSince = nil
+        guard await brain.takeNews() != nil else {
+            markIdle()
+            return
+        }
+        let instructions = await brain.instructions()
+        do {
+            try await line.update(instructions: instructions)
+        } catch {
+            guard generation == gen else { return }
+            self.error = describe(error)
+            markIdle()
+            return
+        }
+        guard generation == gen else { return }
+        guard canTellNews else {
+            // The operator pressed meanwhile: the news (now in the block) waits for their turn.
+            pendingNews = true
+            markIdle()
+            return
+        }
+        expectedDones += 1
+        duringNews = true
+        caption = ""
+        await line.nudgeNews()
+    }
+
+    // MARK: - Server events
+
+    private func handle(_ event: ServerEvent, generation gen: Int) async {
+        guard gen == generation else { return }
+        switch event {
+        case .audioDelta(let pcm):
+            guard !cancelled else { return }
+            speaking = true
+            await audioIO.play(pcm)
+        case .transcriptDelta(let text):
+            guard !cancelled else { return }
+            caption += text
+        case .speechStarted:
+            if speaking || expectedDones > 0 { await bargeIn() }
+        case .functionCall(let callId, let name, let arguments):
+            guard !cancelled else { return }
+            let output = await brain.callTool(
+                name: name, arguments: arguments, duringNews: duringNews, operatorWords: words)
+            guard gen == generation, let line else { return }
+            expectedDones += 1
+            await line.sendToolResult(callId: callId, output: output)
+        case .responseDone:
+            await responseEnded()
+        case .closed(let code, _):
+            await drop(error: code == 1000 ? nil : closeReason(code: code), chime: true)
+        case .sessionUpdated, .operatorTranscript, .error, .other:
+            break
+        }
+    }
+
+    private func responseEnded() async {
+        speaking = false
+        cancelled = false
+        expectedDones = max(0, expectedDones - 1)
+        guard expectedDones == 0 else { return }
+        if duringNews {
+            duringNews = false
+            await brain.newsTold()
+        }
+        markIdle()
+        await deliverNews()
+    }
+
+    private func describe(_ error: Error) -> String {
+        switch error as? RealtimeError {
+        case .closed(let code, _): return closeReason(code: code)
+        case .timedOut: return "The Realtime server did not answer in time"
+        case .server(let message): return message
+        case .notOpen: return "The Realtime line is not open"
+        case nil: return error.localizedDescription
+        }
+    }
+}

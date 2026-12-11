@@ -75,6 +75,11 @@ public actor RealtimeConnection {
         await send(["type": "input_audio_buffer.commit"])
     }
 
+    /// Asks the model to answer the committed turn (turn detection is off).
+    public func respond() async {
+        await send(["type": "response.create"])
+    }
+
     /// Fixed trigger. The news itself is only ever in the session instructions.
     public func nudgeNews() async {
         await send(userItem(text: "(Claude Code news arrived.)"))
@@ -116,7 +121,8 @@ public actor RealtimeConnection {
             "tool_choice": "auto",
             "output_modalities": ["audio"],
         ]
-        session["audio"] = ["output": ["voice": voice]]
+        // Push-to-talk: the app commits each turn and asks for the reply itself.
+        session["audio"] = ["input": ["turn_detection": NSNull()], "output": ["voice": voice]]
         // Mark the ack as not yet seen before sending, so a fast reply is never missed.
         seen.remove("session.updated")
         try await transport.send(encode(["type": "session.update", "session": session]))

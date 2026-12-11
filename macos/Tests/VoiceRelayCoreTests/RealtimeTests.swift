@@ -37,7 +37,8 @@ private func opened(_ socket: FakeSocket, timeout: Duration = .seconds(2)) async
     let audio = try #require(session["audio"] as? [String: Any])
     let output = try #require(audio["output"] as? [String: Any])
     #expect(output["voice"] as? String == "voice-1")
-    #expect(audio["input"] == nil)
+    let input = try #require(audio["input"] as? [String: Any])
+    #expect(input["turn_detection"] is NSNull, "push-to-talk: no server turn detection")
     await connection.close()
 }
 
@@ -84,6 +85,8 @@ private func opened(_ socket: FakeSocket, timeout: Duration = .seconds(2)) async
     #expect(event["audio"] as? String == pcm.base64EncodedString())
     await connection.commitAudio()
     #expect(socket.sentJSON.last?["type"] as? String == "input_audio_buffer.commit")
+    await connection.respond()
+    #expect(socket.sentJSON.last?["type"] as? String == "response.create")
     await connection.close()
 }
 
