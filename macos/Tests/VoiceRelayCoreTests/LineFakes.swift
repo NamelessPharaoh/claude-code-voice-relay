@@ -26,17 +26,38 @@ final class FakeLine: Line, @unchecked Sendable {
     private var _openEntered = false
     private var _instructions: [String] = []
     private let openError: Error?
+    private let closeBeforeFailing: Int?
+    private var _failUpdates: Int
+    private var updateGate: CheckedContinuation<Void, Never>?
+    private var _holdUpdate = false
+    private var _updateEntered = false
 
-    init(log: CallLog, holdOpen: Bool, openError: Error?) {
+    init(log: CallLog, holdOpen: Bool, openError: Error?, closeBeforeFailing: Int?, failUpdates: Int) {
         self.log = log
         self._holdOpen = holdOpen
         self.openError = openError
+        self.closeBeforeFailing = closeBeforeFailing
+        self._failUpdates = failUpdates
         (events, continuation) = AsyncStream.makeStream()
     }
 
     var openEntered: Bool { lock.withLock { _openEntered } }
     /// The instructions of the open and of each update, in order.
     var instructions: [String] { lock.withLock { _instructions } }
+
+    var updateEntered: Bool { lock.withLock { _updateEntered } }
+
+    /// The next `update` waits for `releaseUpdate()`.
+    func holdUpdate() { lock.withLock { _holdUpdate = true } }
+
+    func releaseUpdate() {
+        let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            _holdUpdate = false
+            defer { updateGate = nil }
+            return updateGate
+        }
+        waiting?.resume()
+    }
 
     func emit(_ event: ServerEvent) { continuation.yield(event) }
 
@@ -66,12 +87,32 @@ final class FakeLine: Line, @unchecked Sendable {
             }
             if resumeNow { cont.resume() }
         }
-        if let openError { throw openError }
+        if let openError {
+            if let code = closeBeforeFailing {
+                // As RealtimeConnection does: the close event is out before `open` throws.
+                continuation.yield(.closed(code: code, reason: "closed"))
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            throw openError
+        }
     }
 
     func update(instructions: String) async throws {
         log.add("update")
-        lock.withLock { _instructions.append(instructions) }
+        lock.withLock { _updateEntered = true }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeNow = lock.withLock { () -> Bool in
+                if _holdUpdate { updateGate = cont; return false }
+                return true
+            }
+            if resumeNow { cont.resume() }
+        }
+        let fail = lock.withLock { () -> Bool in
+            if _failUpdates > 0 { _failUpdates -= 1; return true }
+            _instructions.append(instructions)
+            return false
+        }
+        if fail { throw RealtimeError.timedOut }
     }
 
     func appendAudio(_ pcm: Data) async { log.add("append:\(pcm.count)") }
@@ -94,6 +135,8 @@ final class FakeLines: @unchecked Sendable {
     private var made: [FakeLine] = []
     private var _holdNextOpen = false
     private var _openError: Error?
+    private var _closeBeforeFailing: Int?
+    private var _failUpdates = 0
 
     init(log: CallLog) { self.log = log }
 
@@ -102,11 +145,18 @@ final class FakeLines: @unchecked Sendable {
 
     /// The next line's `open` waits for `releaseOpen()`.
     func holdNextOpen() { lock.withLock { _holdNextOpen = true } }
-    func failOpens(with error: Error) { lock.withLock { _openError = error } }
+    func failOpens(with error: Error, closeEventFirst code: Int? = nil) {
+        lock.withLock { _openError = error; _closeBeforeFailing = code }
+    }
+    /// The next line's first `count` updates throw.
+    func failUpdates(_ count: Int) { lock.withLock { _failUpdates = count } }
 
     func make() -> any Line {
         lock.withLock {
-            let line = FakeLine(log: log, holdOpen: _holdNextOpen, openError: _openError)
+            let line = FakeLine(
+                log: log, holdOpen: _holdNextOpen, openError: _openError,
+                closeBeforeFailing: _closeBeforeFailing, failUpdates: _failUpdates)
+            _failUpdates = 0
             _holdNextOpen = false
             made.append(line)
             return line
@@ -114,11 +164,23 @@ final class FakeLines: @unchecked Sendable {
     }
 }
 
+struct MicUnavailable: Error {}
+
 final class FakeAudio: AudioIO, @unchecked Sendable {
     let log: CallLog
+    private let lock = NSLock()
+    private var _micFails = false
     init(log: CallLog) { self.log = log }
 
-    func startCapture() async throws { log.add("startCapture") }
+    var micFails: Bool {
+        get { lock.withLock { _micFails } }
+        set { lock.withLock { _micFails = newValue } }
+    }
+
+    func startCapture() async throws {
+        log.add("startCapture")
+        if micFails { throw MicUnavailable() }
+    }
     func stopCapture() async { log.add("stopCapture") }
     func play(_ pcm: Data) async { log.add("play:\(pcm.count)") }
     func flushPlayback() async { log.add("flush") }

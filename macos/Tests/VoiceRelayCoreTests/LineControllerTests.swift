@@ -6,12 +6,14 @@ import Testing
     let clock = ManualClock()
     let log = CallLog()
     let lines: FakeLines
+    let audio: FakeAudio
     let registry: SessionRegistry
     let brain: Brain
     let controller: LineController
 
     init() {
         lines = FakeLines(log: log)
+        audio = FakeAudio(log: log)
         var settings = AppSettings.defaults
         settings.idleGraceSeconds = 10
         settings.narrationSeconds = 30
@@ -21,7 +23,7 @@ import Testing
             clock: clock)
         let lines = lines
         controller = LineController(
-            line: { lines.make() }, brain: brain, settings: settings, audio: FakeAudio(log: log),
+            line: { lines.make() }, brain: brain, settings: settings, audio: audio,
             chimes: FakeChimes(log: log), clock: clock)
     }
 
@@ -179,6 +181,88 @@ import Testing
         await waitPhase(.closed)
         #expect(log.count("chimeOpen") == 0)
         #expect(log.count("chimeClose") == 0)
+    }
+
+    // MARK: - Fix round 1
+
+    @Test func toolResultOfCutOffReplyIsNotSent() async throws {
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        await controller.setAfterToolCall {
+            entered.continuation.yield()
+            for await _ in release.stream { return }
+        }
+        await controller.talkStarted()
+        await waitPhase(.open(talking: true))
+        await controller.talkStopped()
+        let line = try #require(lines.last)
+        line.emit(.functionCall(callId: "c1", name: "send_task", arguments: #"{"text":"hi"}"#))
+        for await _ in entered.stream { break }
+        await controller.talkStarted()  // barge-in while the tool runs
+        #expect(log.count("cancel") == 1)
+        release.continuation.yield()
+        line.emit(.responseDone)
+        await controller.talkStopped()
+        await waitLog("respond", count: 2)
+        #expect(!log.all.contains { $0.hasPrefix("toolResult:c1") }, "\(log.all)")
+        // The count is not stuck: the next reply's end idles the line.
+        line.emit(.audioDelta(Data([0, 0])))
+        await waitPhase(.speaking)
+        line.emit(.responseDone)
+        await waitPhase(.open(talking: false))
+        clock.advance(by: .seconds(11))
+        await controller.tick()
+        await waitPhase(.closed)
+    }
+
+    @Test func micFailureOnPressDoesNotOpenTheLine() async throws {
+        audio.micFails = true
+        await controller.talkStarted()
+        #expect(await phase() == .closed)
+        #expect(log.count("open") == 0, "no billed socket without a microphone")
+        #expect(await controller.status.error?.hasPrefix("Microphone unavailable") == true)
+        await controller.talkStopped()
+        #expect(log.count("commit") == 0)
+    }
+
+    @Test func failedOpenWithCloseEventFirstIsHandledOnce() async throws {
+        lines.failOpens(with: RealtimeError.timedOut, closeEventFirst: 1000)
+        _ = await answer("NEWS-MARK")
+        await controller.news(.now)
+        await waitPhase(.closed)
+        #expect(await controller.status.error == "The Realtime server did not answer in time")
+        #expect(log.count("chimeClose") == 0, "a line that never opened gets no close chime")
+        for _ in 0..<3 { await controller.tick() }
+        #expect(lines.count == 1, "news does not reopen a failing line on every tick")
+    }
+
+    @Test func takenNewsIsNudgedAfterAFailedUpdate() async throws {
+        lines.failUpdates(1)
+        _ = await answer("NEWS-MARK")
+        await controller.news(.now)
+        await waitLog("update")
+        #expect(log.count("nudge") == 0)
+        await controller.tick()
+        await waitLog("nudge")
+        #expect(lines.last?.instructions.last?.contains("NEWS-MARK") == true)
+    }
+
+    @Test func takenNewsIsNudgedAfterThePressThatStoppedIt() async throws {
+        lines.holdNextOpen()
+        _ = await answer("NEWS-MARK")
+        let controller = controller
+        let news = Task { await controller.news(.now) }
+        let line = try #require(await eventually { lines.last?.openEntered == true } ? lines.last : nil)
+        line.holdUpdate()
+        line.releaseOpen()
+        #expect(await eventually { line.updateEntered })
+        await controller.talkStarted()  // pressed while the news is prepared
+        line.releaseUpdate()
+        await news.value
+        #expect(log.count("nudge") == 0, "no news over the operator")
+        await controller.talkStopped()
+        line.emit(.responseDone)
+        await waitLog("nudge")
     }
 
     @Test func newsOpensLineAndNudges() async throws {

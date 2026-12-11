@@ -85,6 +85,17 @@ public actor LineController {
     private var speaking = false
     /// The operator cut the reply off: its output is dropped until its `response.done`.
     private var cancelled = false
+    /// Bumped at each barge-in, so a tool call that was running then sends no result.
+    private var bargeIns = 0
+    /// The current line's `open` returned. Until then its failure belongs to `finishOpening`.
+    private var lineOpened = false
+    /// The socket closed before `open` returned: handled once `open` returns.
+    private var closedWhileOpening: Int?
+    /// News was taken into the brain's block but not nudged yet (the press or a failed update
+    /// stopped it); the next try nudges it even when `takeNews` has nothing new.
+    private var untoldBlock = false
+    /// Test seam: awaited between a tool call and its result.
+    var afterToolCall: (@Sendable () async -> Void)?
     private var idleSince: ContinuousClock.Instant?
     /// When the queued model audio finishes playing (PCM16 mono 24 kHz = 48,000 bytes/s).
     private var playbackEnds: ContinuousClock.Instant?
@@ -151,6 +162,14 @@ public actor LineController {
             try await audioIO.startCapture()
         } catch {
             self.error = "Microphone unavailable: \(error.localizedDescription)"
+            talking = false
+            turnPending = false
+            // No microphone, no turn: a line this press was about to open is not opened.
+            if let opening, generation == opening {
+                retire()
+                connection = .closed
+            }
+            return
         }
         if let opening { await finishOpening(opening) }
     }
@@ -188,6 +207,10 @@ public actor LineController {
     public func operatorTranscript(_ text: String) async {
         words = text
         await brain.record(Exchange(operatorText: text, assistantText: ""))
+    }
+
+    func setAfterToolCall(_ hook: (@Sendable () async -> Void)?) {
+        afterToolCall = hook
     }
 
     public func setMuted(_ on: Bool) async {
@@ -242,6 +265,8 @@ public actor LineController {
         let line = makeLine()
         self.line = line
         connection = .opening
+        lineOpened = false
+        closedWhileOpening = nil
         buffer = PreBuffer()
         consumer?.cancel()
         consumer = Task { [weak self] in
@@ -259,12 +284,19 @@ public actor LineController {
         do {
             try await line.open(instructions: instructions, tools: Brain.tools, voice: settings.voice)
         } catch {
+            // The only owner of a failed open (a `.closed` event meanwhile was deferred to here).
             guard generation == gen else { return }
             holdNewsOpen = true
             await drop(error: describe(error), chime: false)
             return
         }
         guard generation == gen else { return }
+        lineOpened = true
+        if let code = closedWhileOpening {
+            holdNewsOpen = true
+            await drop(error: code == 1000 ? nil : closeReason(code: code), chime: false)
+            return
+        }
         error = nil
         if settings.chimes { await chimes.playOpen() }
         // Chunks that arrive while draining join the buffer; the line opens once it is empty.
@@ -344,6 +376,7 @@ public actor LineController {
         speaking = false
         if inFlight {
             cancelled = true
+            bargeIns += 1
             // Interrupted news stays in the brain's news block (not told).
             duringNews = false
         }
@@ -385,10 +418,13 @@ public actor LineController {
         pendingNews = false
         // Not idle while the news is prepared: tick() must not close the line under it.
         idleSince = nil
-        guard await brain.takeNews() != nil else {
+        if await brain.takeNews() != nil { untoldBlock = true }
+        guard untoldBlock else {
             markIdle()
             return
         }
+        // Until the nudge is sent, the taken news is retried (on the next tick or the turn's end).
+        pendingNews = true
         let instructions = await brain.instructions()
         do {
             try await line.update(instructions: instructions)
@@ -401,10 +437,11 @@ public actor LineController {
         guard generation == gen else { return }
         guard canTellNews else {
             // The operator pressed meanwhile: the news (now in the block) waits for their turn.
-            pendingNews = true
             markIdle()
             return
         }
+        pendingNews = false
+        untoldBlock = false
         expectedDones += 1
         duringNews = true
         caption = ""
@@ -432,15 +469,22 @@ public actor LineController {
             if speaking || expectedDones > 0 { await bargeIn() }
         case .functionCall(let callId, let name, let arguments):
             guard !cancelled else { return }
+            let cut = bargeIns
             let output = await brain.callTool(
                 name: name, arguments: arguments, duringNews: duringNews, operatorWords: words)
-            guard gen == generation, let line else { return }
+            await afterToolCall?()
+            // Cut off meanwhile: the reply was cancelled, so its result must not ask for a new one.
+            guard gen == generation, bargeIns == cut, !cancelled, let line else { return }
             expectedDones += 1
             lastActivity = clock.now
             await line.sendToolResult(callId: callId, output: output)
         case .responseDone:
             await responseEnded()
         case .closed(let code, _):
+            guard lineOpened else {
+                closedWhileOpening = code
+                return
+            }
             await drop(error: code == 1000 ? nil : closeReason(code: code), chime: true)
         case .sessionUpdated, .operatorTranscript, .error, .other:
             break
