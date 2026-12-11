@@ -40,7 +40,10 @@ public enum Instructions {
     /// Claude Code text as quoted data: block titles and tags neutralized, every line prefixed
     /// with "> ", so the text can neither open a block nor pass for a fixed line.
     static func quoted(_ text: String) -> String {
-        var clean = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var clean = text.replacingOccurrences(of: "\r\n", with: "\n")
+        for lineBreak in ["\r", "\u{2028}", "\u{2029}", "\u{85}", "\u{0B}", "\u{0C}"] {
+            clean = clean.replacingOccurrences(of: lineBreak, with: "\n")
+        }
         for marker in markers {
             clean = clean.replacingOccurrences(of: marker, with: "[quoted block title removed]", options: .caseInsensitive)
         }
