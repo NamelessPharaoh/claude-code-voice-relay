@@ -27,9 +27,11 @@ The app opens a setup window. Each step turns green when it is done.
 
 1. Run `/voice-relay` in each Claude Code session you want to talk to. The menu bar number shows
    how many are linked.
-2. Hold the talk key (Fn by default) and speak: "in api, run the tests". A chime plays when the
-   line opens. Release to send.
-3. Double-tap the key to keep the line open. Tap it again to close it.
+2. Hold the talk key (Fn by default) and speak: "in api, run the tests". The line opens once you
+   have held the key for a quarter second, and a chime plays. Release to send. A short tap, or
+   the key pressed together with another key, sends nothing.
+3. Double-tap the key to keep the line open. Tap it again to close it. One talk lasts at most two
+   minutes; then the line closes with the close chime and that talk is not sent.
 4. Hear progress and the answer. Say "stop" to stop a running task.
 5. When a session waits for a permission, say "approve" or "deny", or use the buttons in the panel
    or the pill.
@@ -37,8 +39,10 @@ The app opens a setup window. Each step turns green when it is done.
 ### Permission answers by voice
 
 Claude Code gives a plugin hook about 10 seconds. A spoken approve or deny must come within about
-9 seconds. After that the prompt stays on screen and you answer it there. In auto mode Claude Code
-ignores a plugin's allow. A deny always works.
+9 seconds. After that the prompt stays on screen, the session shows "approve on screen", and you
+answer it there. Without speech recognition, risky tasks and approvals are not taken by voice:
+the agent asks you to approve on screen. In auto mode Claude Code ignores a plugin's allow. A deny
+always works.
 
 ## Cost
 
@@ -85,7 +89,7 @@ Realtime line. Note what each run costs.
 
 - [ ] Grey waveform when idle, with no number when no session is linked.
 - [ ] With two sessions linked (`/voice-relay` in two Claude Code windows), the number reads 2.
-- [ ] Blue while a session runs a turn. Green while the voice line is open (from key down until
+- [ ] Blue while a session runs a turn. Green while the voice line is open (from the hold until
       the line closes after the idle grace). Orange while a session waits for a permission. Red
       (triangle) with no key, with Accessibility off, with Fn not set to "Do Nothing", or after a
       failed open. Red wins over orange, orange over green, green over blue.

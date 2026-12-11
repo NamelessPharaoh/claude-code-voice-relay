@@ -91,6 +91,26 @@ import Testing
         #expect(log.index("commit") == nil)
     }
 
+    @Test func chordWhileTheLineOpensCommitsNothing() async throws {
+        lines.holdNextOpen()
+        let controller = controller
+        let press = Task { await controller.talkStarted(); await controller.talkConfirmed() }
+        let line = try #require(await eventually { lines.last?.openEntered == true } ? lines.last : nil)
+        await controller.audio(Data(count: 4))
+        await controller.talkCancelled()
+        line.releaseOpen()
+        await press.value
+        let clock = clock
+        let closed = await eventually {
+            clock.advance(by: .seconds(11))
+            await controller.tick()
+            return await controller.phase == .closed
+        }
+        #expect(closed)
+        #expect(log.index("commit") == nil)
+        #expect(!sent("append:"), "\(log.all)")
+    }
+
     @Test func talkCeilingClosesWithoutCommit() async {
         await hold()
         await waitPhase(.open(talking: true))
