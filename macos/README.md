@@ -30,8 +30,10 @@ The app opens a setup window. Each step turns green when it is done.
 2. Hold the talk key (Fn by default) and speak: "in api, run the tests". The line opens once you
    have held the key for a quarter second, and a chime plays. Release to send. A short tap, or
    the key pressed together with another key, sends nothing.
-3. Double-tap the key to keep the line open. Tap it again to close it. One talk lasts at most two
-   minutes; then the line closes with the close chime and that talk is not sent.
+3. Double-tap the key to keep the line open. Tap it again to close it. A talk that runs past two
+   minutes is sent at your next short pause (about half a second), or at two and a half minutes
+   if you never pause. Nothing is dropped. A held talk then ends; a latched line stays open for
+   your next turn.
 4. Hear progress and the answer. Say "stop" to stop a running task.
 5. When a session waits for a permission, say "approve" or "deny", or use the buttons in the panel
    or the pill.

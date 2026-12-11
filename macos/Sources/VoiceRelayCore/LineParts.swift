@@ -34,6 +34,15 @@ public protocol ChimePlayer: Sendable {
     func playClose() async
 }
 
+extension LineController {
+    public enum Phase: Equatable, Sendable {
+        case closed, opening
+        case open(talking: Bool)
+        case speaking
+        case closing
+    }
+}
+
 /// What the UI shows about the line.
 public struct LineStatus: Equatable, Sendable {
     public var phase: LineController.Phase

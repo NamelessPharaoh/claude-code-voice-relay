@@ -59,7 +59,8 @@ final class AppModel {
 
     /// Talk key and transcript events, in the order they happened.
     private enum TalkAction {
-        case start, confirm, stop, cancel, cutOff
+        case start, stop, cancel
+        case confirm(latched: Bool)
         case transcript(String, turn: Int)
     }
 
@@ -95,10 +96,9 @@ final class AppModel {
             for await action in actionStream {
                 switch action {
                 case .start: await controller.talkStarted()
-                case .confirm: await controller.talkConfirmed()
+                case .confirm(let latched): await controller.talkConfirmed(latched: latched)
                 case .stop: await controller.talkStopped()
                 case .cancel: await controller.talkCancelled()
-                case .cutOff: await controller.talkCutOff()
                 case .transcript(let text, let turn):
                     if !text.isEmpty { self?.addLine(.you, text) }
                     await controller.operatorTranscript(text, turn: turn)
@@ -248,10 +248,9 @@ final class AppModel {
     private func send(_ action: TalkKey.Action) {
         switch action {
         case .startTalking: actions.yield(.start)
-        case .confirmTalking: actions.yield(.confirm)
+        case .confirmTalking: actions.yield(.confirm(latched: talkKey.state == .latched))
         case .stopTalking: actions.yield(.stop)
         case .cancelTalking: actions.yield(.cancel)
-        case .cutOff: actions.yield(.cutOff)
         case .none: break
         }
     }

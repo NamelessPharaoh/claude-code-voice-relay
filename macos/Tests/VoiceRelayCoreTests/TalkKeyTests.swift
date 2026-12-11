@@ -112,24 +112,25 @@ private func at(_ ms: Int) -> ContinuousClock.Instant { base.advanced(by: .milli
     #expect(key.state == .latched)
 }
 
-@Test func latchEndsAtTheTalkCeiling() {
+@Test func latchIsNotCutOffByTheKey() {
     var key = TalkKey()
     _ = key.press(at: at(0))
     _ = key.release(at: at(100))
     _ = key.press(at: at(250))
     _ = key.release(at: at(300))
-    #expect(key.tick(at: at(119_999)) == .none)
-    #expect(key.tick(at: at(120_000)) == .cutOff)
-    #expect(key.state == .idle)
-    #expect(key.press(at: at(121_000)) == .startTalking, "the next press starts a new talk")
+    #expect(key.tick(at: at(600_000)) == .none, "the line sends a long talk at a pause")
+    #expect(key.state == .latched)
+    _ = key.press(at: at(600_100))
+    #expect(key.release(at: at(600_200)) == .stopTalking)
 }
 
-@Test func heldKeyEndsAtTheTalkCeiling() {
+@Test func longHoldEndsOnRelease() {
     var key = TalkKey()
     _ = key.press(at: at(0))
     _ = key.tick(at: at(300))
-    #expect(key.tick(at: at(120_000)) == .cutOff)
-    #expect(key.release(at: at(130_000)) == .none, "a lost or late key up does nothing")
+    #expect(key.tick(at: at(200_000)) == .none)
+    #expect(key.release(at: at(200_100)) == .stopTalking)
+    #expect(key.state == .idle)
 }
 
 @Test func customWindowIsHonoured() {

@@ -60,3 +60,21 @@ import Testing
     #expect(drained.count == 480_000)
     #expect(drained.allSatisfy { $0 == 9 })
 }
+
+// MARK: - Level, for the talk ceiling's pause
+
+@Test func silenceIsBelowTheSilenceLevel() {
+    #expect(pcm16LevelDBFS(Data(count: 4800)) == -.infinity)
+    #expect(pcm16LevelDBFS(Data()) == -.infinity)
+    // Room hiss at about -60 dBFS still counts as silence.
+    let hiss = toPCM16((0..<2400).map { $0 % 2 == 0 ? 0.001 : -0.001 })
+    #expect(pcm16LevelDBFS(hiss) < TalkCeiling.silenceDBFS)
+}
+
+@Test func speechIsAboveTheSilenceLevel() {
+    let half = pcm16LevelDBFS(toPCM16([Float](repeating: 0.5, count: 2400)))
+    #expect(abs(half - (-6.02)) < 0.05, "a constant half scale is about -6 dBFS: \(half)")
+    let sine = toPCM16((0..<2400).map { Float(0.1 * sin(Double($0) * 2 * .pi * 200 / 24_000)) })
+    #expect(abs(pcm16LevelDBFS(sine) - (-23)) < 0.1, "a 0.1 sine is about -23 dBFS")
+    #expect(pcm16LevelDBFS(sine) > TalkCeiling.silenceDBFS)
+}

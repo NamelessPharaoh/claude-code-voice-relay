@@ -5,9 +5,9 @@ import Foundation
 ///
 /// Key down starts the microphone (`startTalking`), but the line opens only on `confirmTalking`:
 /// once the key is held for `holdToOpen`, or on the second press of a double-tap. A lone tap, or the
-/// key pressed together with another key, ends in `cancelTalking`: no line, no turn. A talk or latch
-/// that lasts `maxTalk` ends in `cutOff`. Every decision is taken from the timestamps, so a late
-/// tick changes nothing.
+/// key pressed together with another key, ends in `cancelTalking`: no line, no turn. A long talk is
+/// not cut here: the line sends it at a pause (`TalkCeiling`). Every decision is taken from the
+/// timestamps, so a late tick changes nothing.
 public struct TalkKey: Sendable {
     public enum State: Sendable, Equatable { case idle, holding, latched }
     public enum Action: Sendable, Equatable {
@@ -19,23 +19,17 @@ public struct TalkKey: Sendable {
         case stopTalking
         /// A lone tap or a chord: drop the audio, commit nothing.
         case cancelTalking
-        /// The talk lasted `maxTalk`: drop it and close the line.
-        case cutOff
         case none
     }
 
     public static let defaultHoldToOpen: Duration = .milliseconds(250)
-    public static let defaultMaxTalk: Duration = .seconds(120)
 
     public private(set) var state: State = .idle
 
     private let doubleTapWindow: Duration
     private let holdToOpen: Duration
-    private let maxTalk: Duration
     /// When the current press began. The hold and double-tap windows are measured from here.
     private var pressStart: ContinuousClock.Instant?
-    /// When this talk began (its first press). The talk ceiling is measured from here.
-    private var talkStart: ContinuousClock.Instant?
     /// A short press was released and is waiting to see if a second press follows.
     private var tapPending = false
     /// `confirmTalking` was returned for this talk.
@@ -43,13 +37,9 @@ public struct TalkKey: Sendable {
     /// The press that will close a latched line is down.
     private var stopArmed = false
 
-    public init(
-        doubleTapWindow: Duration = .milliseconds(350), holdToOpen: Duration = defaultHoldToOpen,
-        maxTalk: Duration = defaultMaxTalk
-    ) {
+    public init(doubleTapWindow: Duration = .milliseconds(350), holdToOpen: Duration = defaultHoldToOpen) {
         self.doubleTapWindow = doubleTapWindow
         self.holdToOpen = holdToOpen
-        self.maxTalk = maxTalk
     }
 
     public mutating func press(at now: ContinuousClock.Instant) -> Action {
@@ -57,7 +47,6 @@ public struct TalkKey: Sendable {
         case .idle:
             state = .holding
             pressStart = now
-            talkStart = now
             tapPending = false
             confirmed = false
             return .startTalking
@@ -103,12 +92,9 @@ public struct TalkKey: Sendable {
         return reset(.cancelTalking)
     }
 
-    /// Call periodically: confirms a hold, ends a lone tap once its window passed, and cuts off a
-    /// talk that lasted `maxTalk`.
+    /// Call periodically: confirms a hold, and ends a lone tap once its window passed.
     public mutating func tick(at now: ContinuousClock.Instant) -> Action {
-        guard state != .idle, let start = pressStart else { return .none }
-        if let talkStart, now >= talkStart.advanced(by: maxTalk) { return reset(.cutOff) }
-        guard state == .holding else { return .none }
+        guard state == .holding, let start = pressStart else { return .none }
         if tapPending {
             return now >= start.advanced(by: doubleTapWindow) ? reset(.cancelTalking) : .none
         }
@@ -122,7 +108,6 @@ public struct TalkKey: Sendable {
     private mutating func reset(_ action: Action) -> Action {
         state = .idle
         pressStart = nil
-        talkStart = nil
         tapPending = false
         confirmed = false
         stopArmed = false
