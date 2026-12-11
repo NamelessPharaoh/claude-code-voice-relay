@@ -22,5 +22,7 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>voice-relay listens while you hold the talk key.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>voice-relay transcribes your speech on this Mac to keep a text record of what you said.</string>
 </dict>
 </plist>
