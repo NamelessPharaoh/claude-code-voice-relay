@@ -148,6 +148,16 @@ def tts(service: Service, *, speed: float) -> TTSService:
             )
             return CartesiaTTSService(api_key=key, settings=settings)
         case "elevenlabs":
+            if model and model.startswith(("eleven_v3", "eleven_v4")):
+                # v3/v4 only work over Text-to-Dialogue, which has no speed setting
+                from pipecat.services.elevenlabs.dialogue.tts import (
+                    ElevenLabsDialogueTTSService,
+                )
+
+                settings = ElevenLabsDialogueTTSService.Settings(
+                    **_given({"model": model, "voice": voice})
+                )
+                return ElevenLabsDialogueTTSService(api_key=key, settings=settings)
             from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 
             settings = ElevenLabsTTSService.Settings(

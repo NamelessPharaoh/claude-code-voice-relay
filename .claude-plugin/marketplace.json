@@ -1,7 +1,7 @@
 {
-  "name": "softcery",
+  "name": "airnxt-voice",
   "owner": {
-    "name": "Softcery"
+    "name": "Mahmoud El Sawah"
   },
   "plugins": [
     {
@@ -10,5 +10,5 @@
       "description": "Talk to Claude Code by voice."
     }
   ],
-  "description": "Claude Code plugins by Softcery."
+  "description": "Fork of softcery/claude-code-voice-relay with local changes."
 }
