@@ -75,6 +75,9 @@ Realtime line. Note what each run costs.
 - [ ] A waiting permission shows "! name wants to run: …" with **Approve** and **Deny**, even when
       the line is closed.
 - [ ] A risky task the voice read back shows "Send this task? …" with **Send** and **Drop**.
+- [ ] The two-line approval pill is fully visible, not clipped to the one-line height.
+- [ ] Clicking **Approve** or **Deny** in the pill answers the prompt, and the terminal keeps focus.
+- [ ] A failed open while a read-back task waits shows the icon red, not orange.
 
 ### Settings
 

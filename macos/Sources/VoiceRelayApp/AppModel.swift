@@ -364,7 +364,8 @@ final class AppModel {
         var nextIcon = summarize(sessions: infos, line: status, keyMissing: keyMissing)
         if !problems.isEmpty {
             nextIcon.kind = .problem
-        } else if risky != nil {
+        } else if risky != nil, nextIcon.kind != .problem {
+            // Not over a line error, which `summarize` already made a problem.
             nextIcon.kind = .needsOK
         }
         noteCaption(status.caption)
