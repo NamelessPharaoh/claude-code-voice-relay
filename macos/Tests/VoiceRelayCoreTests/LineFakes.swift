@@ -177,7 +177,7 @@ final class FakeAudio: AudioIO, @unchecked Sendable {
         set { lock.withLock { _micFails = newValue } }
     }
 
-    func startCapture() async throws {
+    func startCapture(turn: Int) async throws {
         log.add("startCapture")
         if micFails { throw MicUnavailable() }
     }

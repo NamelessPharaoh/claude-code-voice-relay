@@ -419,14 +419,14 @@ private func json(_ object: [String: Any]) -> String {
     @Test func approveSendsDecisionCommand() async {
         await link("shop")
         await registry.setWaiting(id: "shop", true)
-        _ = await brain.handle(.waiting(id: "shop", action: "run a python check"))
+        _ = await brain.handle(.waiting(id: "shop", action: "run a python check", prompt: "p1"))
 
         let refused = await call("approve", ["allow": true], words: "hmm")
         #expect(refused.hasPrefix("not sent"))
         #expect(await next("shop") == nil)
 
         #expect(await call("approve", ["allow": true], words: "yes approve") == "approved in shop")
-        #expect(await next("shop") == Command(kind: .decision, text: "allow"))
+        #expect(await next("shop") == Command(kind: .decision, text: "allow:p1"))
         #expect(await registry.all().first?.waiting == false)
     }
 
@@ -462,8 +462,9 @@ private func json(_ object: [String: Any]) -> String {
     @Test func denyNeedsNoYes() async {
         await link("shop")
         await registry.setWaiting(id: "shop", true)
+        _ = await brain.handle(.waiting(id: "shop", action: "run a python check", prompt: "p1"))
         #expect(await call("approve", ["allow": false], words: "no") == "denied in shop")
-        #expect(await next("shop") == Command(kind: .decision, text: "deny"))
+        #expect(await next("shop") == Command(kind: .decision, text: "deny:p1"))
     }
 
     @Test func recapKeepsLastTwelve() async {

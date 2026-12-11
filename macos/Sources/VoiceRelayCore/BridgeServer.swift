@@ -127,7 +127,9 @@ public final class BridgeServer: @unchecked Sendable {
         router.add(middleware: BridgeGuard(port: port))
 
         router.get("claude/health") { _, _ in
-            json(["service": "voice-relay", "problems": [String]()])
+            // `server` tells the hook it talks to the app, which takes voice decisions; the Python
+            // server sends no `server` field.
+            json(["service": "voice-relay", "server": "app", "problems": [String]()])
         }
         router.post("claude/link") { request, _ in
             try self.authorize(request)
@@ -166,6 +168,7 @@ public final class BridgeServer: @unchecked Sendable {
             let line = try self.string(try await self.body(request), "line")
             await self.registry.setRunning(id: id, true)
             await self.registry.setWaiting(id: id, false)
+            await self.registry.setAtScreen(id: id, false)
             self.events.yield(.progress(id: id, line: line))
             return noContent
         }
@@ -187,11 +190,14 @@ public final class BridgeServer: @unchecked Sendable {
             let body = try await self.body(request)
             let prompt = try self.string(body, "id", default: "")
             if body["cleared"] as? Bool == true {
+                // The prompt fell through to the screen: Claude Code stays stopped there.
                 await self.registry.setWaiting(id: id, false)
+                await self.registry.setAtScreen(id: id, true)
                 self.events.yield(.cleared(id: id, prompt: prompt))
                 return noContent
             }
             let action = try self.string(body, "action")
+            await self.registry.setAtScreen(id: id, false)
             await self.registry.setWaiting(id: id, true)
             self.events.yield(.waiting(id: id, action: action, prompt: prompt))
             return noContent
@@ -201,6 +207,7 @@ public final class BridgeServer: @unchecked Sendable {
             let answer = try self.string(try await self.body(request), "answer")
             await self.registry.setRunning(id: id, false)
             await self.registry.setWaiting(id: id, false)
+            await self.registry.setAtScreen(id: id, false)
             self.events.yield(.answer(id: id, text: answer))
             return noContent
         }
@@ -339,24 +346,32 @@ public func bridgePort(environment: [String: String] = ProcessInfo.processInfo.e
 }
 
 /// The bridge token the hook and the Python server share (`~/.config/voice-relay/token`). Creates
-/// it, mode 600, as the hex of 16 random bytes when missing. Never log the result.
+/// it, mode 600, as the hex of 16 random bytes when missing or empty. Never log the result.
 public func bridgeToken(
     at url: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/voice-relay/token")
 ) throws -> String {
     let manager = FileManager.default
-    if !manager.fileExists(atPath: url.path) {
-        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var bytes = [UInt8](repeating: 0, count: 16)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        let hex = bytes.map { String(format: "%02x", $0) }.joined()
-        // Created at 600, so the token is never readable by others, not even for a moment.
-        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { close(descriptor) }
-        let written = hex.withCString { write(descriptor, $0, strlen($0)) }
-        guard written == hex.utf8.count else { throw POSIXError(.EIO) }
+    if manager.fileExists(atPath: url.path) {
+        let kept = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kept.isEmpty { return kept }
+        // An empty token (a write that failed half way) is no token: make a new one.
+        try manager.removeItem(at: url)
     }
-    return try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+    try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var bytes = [UInt8](repeating: 0, count: 16)
+    guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    let hex = bytes.map { String(format: "%02x", $0) }.joined()
+    // Created at 600, so the token is never readable by others, not even for a moment.
+    let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+    guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { close(descriptor) }
+    let written = hex.withCString { write(descriptor, $0, strlen($0)) }
+    guard written == hex.utf8.count else {
+        // No half token left behind for the next launch.
+        unlink(url.path)
+        throw POSIXError(.EIO)
+    }
+    return hex
 }

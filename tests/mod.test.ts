@@ -2,7 +2,9 @@ import { expect, mock, test } from 'claude-code/testing'
 
 type Reply = { status: number; text: string }
 
-type Machine = { installed?: boolean; up?: boolean; answers?: boolean; decision?: string }
+type Server = 'app' | 'python'
+// server: which one answers when `up` at the start (default: the app when installed, else Python)
+type Machine = { installed?: boolean; up?: boolean; answers?: boolean; decision?: string; server?: Server }
 
 function setup(on: any, replies: Reply[], env: Record<string, string> = {}, machine: Machine = {}) {
   const started: { argv: readonly string[]; env?: Record<string, string> }[] = []
@@ -13,7 +15,11 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
   const calls: string[] = []
   const waiting: Record<string, unknown>[] = []
   const statuses: string[] = []
-  const state = { up: machine.up === true, id: 'session-1' }
+  const state = {
+    up: machine.up === true,
+    id: 'session-1',
+    server: machine.server ?? ((machine.installed ? 'app' : 'python') as Server),
+  }
   const done = (exitCode: number, stdout = '') => ({
     value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   })
@@ -34,11 +40,14 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
     if (e.argv[0] === 'mdfind') return done(0, machine.installed ? '/Applications/VoiceRelay.app\n' : '')
     if (e.argv[0] === 'open') {
       if (!machine.installed) return done(1)
-      state.up = machine.answers !== false
+      // a server already on the port keeps it: the app cannot listen there
+      if (!state.up) state.server = 'app'
+      state.up = state.up || machine.answers !== false
       return done(0)
     }
     started.push({ argv: e.argv, env: e.init?.env })
     state.up = true
+    state.server = 'python'
     return done(0, 'started')
   })
   on('prompt.submit', ($: any, e: any) => {
@@ -50,7 +59,8 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
     const reply = (status: number, text = '') => ({ value: { status, ok: status < 300, headers: {}, text } })
     if (path !== '/claude/next') calls.push(`${path} ${e.init?.headers?.['x-claude-session'] ?? ''}`.trim())
     if (path === '/claude/health') {
-      return state.up ? reply(200, JSON.stringify({ service: 'voice-relay', problems: [] })) : reply(502)
+      const app = state.server === 'app' ? { server: 'app' } : {}
+      return state.up ? reply(200, JSON.stringify({ service: 'voice-relay', problems: [], ...app })) : reply(502)
     }
     if (path === '/claude/link') {
       const body = JSON.parse(e.init.body)
@@ -294,6 +304,64 @@ test('a prompt that falls through is cleared in the app, and its late decision a
   run.replies.push({ status: 200, text: JSON.stringify({ kind: 'decision', text: `allow:${old}` }) })
   await clock.advance(30_000)
   expect((await second).decision).toBeUndefined()
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('a relink to the Python server stops holding prompts', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  // the app quit and the Python server took the port: it forgot the session
+  run.state.server = 'python'
+  run.replies.push({ status: 409, text: '' })
+  await clock.advance(5000)
+  await clock.settle()
+  expect(run.linked).toEqual(['shop /work/shop', 'shop /work/shop'])
+
+  const asked = await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  expect(asked.decision).toBeUndefined()
+  expect(run.waiting).toEqual([{ action: 'Bash npm test' }])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('the app is installed but the Python server answers: no prompt is held', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true, up: true, server: 'python' })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  expect(run.linked).toEqual(['shop /work/shop'])
+
+  const asked = await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  expect(asked.decision).toBeUndefined()
+  expect(run.waiting).toEqual([{ action: 'Bash npm test' }])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('Spotlight misses the app but the app answers: prompts are held for it', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: false, up: true, server: 'app', decision: 'allow' })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  expect(run.started).toEqual([])
+
+  const asked = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  await clock.settle()
+  expect(run.waiting[0]).toEqual({ action: 'Bash npm test', id: expect.any(String) })
+  await clock.advance(5000)
+  expect((await asked).decision).toEqual({ behavior: 'allow' })
   await $.command.run(command('off'))
   await clock.settle()
 })

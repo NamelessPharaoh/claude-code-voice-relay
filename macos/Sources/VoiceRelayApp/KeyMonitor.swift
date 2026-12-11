@@ -2,12 +2,14 @@ import AppKit
 import VoiceRelayCore
 
 /// Watches the configured hotkey globally (and in this app) and reports
-/// press and release. Global monitoring needs Accessibility permission.
+/// press, release, and another key pressed while it is down (a chord such
+/// as Fn+arrow). Global monitoring needs Accessibility permission.
 @MainActor
 final class KeyMonitor {
     private let hotkey: Hotkey
     private let onPress: @MainActor () -> Void
     private let onRelease: @MainActor () -> Void
+    private let onChord: @MainActor () -> Void
     private var monitors: [Any] = []
     private var isDown = false
 
@@ -16,11 +18,13 @@ final class KeyMonitor {
     init(
         hotkey: Hotkey,
         onPress: @escaping @MainActor () -> Void,
-        onRelease: @escaping @MainActor () -> Void
+        onRelease: @escaping @MainActor () -> Void,
+        onChord: @escaping @MainActor () -> Void
     ) {
         self.hotkey = hotkey
         self.onPress = onPress
         self.onRelease = onRelease
+        self.onChord = onChord
     }
 
     func start() {
@@ -71,6 +75,10 @@ final class KeyMonitor {
     }
 
     private func handle(_ event: NSEvent) {
+        if isDown, event.type == .keyDown, !event.isARepeat, !isHotkey(event) {
+            onChord()
+            return
+        }
         switch hotkey {
         case .fn:
             guard event.type == .flagsChanged, event.keyCode == Self.fnKeyCode else { return }
@@ -93,6 +101,12 @@ final class KeyMonitor {
                 return
             }
         }
+    }
+
+    /// True for a key event of the hotkey itself.
+    private func isHotkey(_ event: NSEvent) -> Bool {
+        if case .key(let keyCode, _) = hotkey { return event.keyCode == keyCode }
+        return false
     }
 
     /// Fires only on real transitions, so key repeat and duplicate events

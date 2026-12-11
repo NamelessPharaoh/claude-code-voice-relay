@@ -21,13 +21,20 @@ public struct SessionInfo: Equatable, Sendable {
     public var folder: String
     public var running: Bool
     public var waiting: Bool
+    /// A permission prompt fell through to the screen and no news came since: Claude Code is
+    /// stopped there, and only a click at the screen goes on. Not voice-decidable, unlike `waiting`.
+    public var atScreen: Bool
 
-    public init(id: String, name: String, folder: String, running: Bool = false, waiting: Bool = false) {
+    public init(
+        id: String, name: String, folder: String, running: Bool = false, waiting: Bool = false,
+        atScreen: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.folder = folder
         self.running = running
         self.waiting = waiting
+        self.atScreen = atScreen
     }
 }
 
@@ -189,6 +196,10 @@ public actor SessionRegistry {
 
     public func setWaiting(id: String, _ waiting: Bool) {
         entries[id]?.info.waiting = waiting
+    }
+
+    public func setAtScreen(id: String, _ atScreen: Bool) {
+        entries[id]?.info.atScreen = atScreen
     }
 
     /// The next command for the session, or nil after `timeout` (or if it unlinks).

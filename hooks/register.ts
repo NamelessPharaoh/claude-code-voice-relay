@@ -17,7 +17,7 @@ const PROBE_MS = 5000
 const APP_START_MS = 10_000
 const APP_QUIT_MS = 5000
 const HEALTH_MS = 500
-const PERMISSION_HOLD_SECONDS = 30 // the app's permissionHoldSeconds default
+const PERMISSION_HOLD_SECONDS = 30 // the most a prompt is held; the hook budget usually ends it sooner
 const BUDGET_SPARE_MS = 1000 // own time the hook keeps after the hold, to answer
 const DENIED = 'Denied by voice'
 
@@ -33,7 +33,7 @@ type Link = {
   headers?: Record<string, string>
   running?: string
   stopped?: boolean
-  app?: boolean // linked through the menu bar app, the one server that sends decisions
+  app?: boolean // the server that answers is the menu bar app, the one that sends decisions; set on each link
   waiter?: Waiter // the one permission prompt held for a voice decision
 }
 
@@ -162,9 +162,11 @@ async function classic($: EngineInterface, link: Link, options: PluginOptions): 
   await connect($, link, options, false)
 }
 
-/** The menu bar app when it is installed, else the Python server. */
+/**
+ * Starts the menu bar app when Spotlight finds it installed, else the Python server. Which server answers is
+ * read from its health on each link, not from this.
+ */
 async function ready($: EngineInterface, link: Link, options: PluginOptions, app: boolean): Promise<boolean> {
-  link.app = app
   if (!app) return (await up($, link)) || (await start($, options))
   $.ui.status('starting the voice app')
   const opened = await $.process.run(['open', '-b', APP_ID], { timeoutMs: PROBE_MS }).catch(() => undefined)
@@ -210,6 +212,7 @@ async function start($: EngineInterface, options: PluginOptions): Promise<boolea
 async function linkSession($: EngineInterface, link: Link): Promise<boolean> {
   const cwd = await $.session.cwd()
   const folder = cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? 'session'
+  link.app = await isApp($, link)
   const reply = await call($, link, '/claude/link', { name: folder, cwd })
   if (reply.status !== 200) {
     $.ui.status(`the voice server answers ${reply.status || 'nothing'}`)
@@ -303,6 +306,14 @@ async function up($: EngineInterface, link: Link): Promise<boolean> {
   return $.http
     .fetch(`${link.base}/claude/health`)
     .then(reply => reply.status === 200 && reply.text.includes('voice-relay'))
+    .catch(() => false)
+}
+
+/** True when the server that answers is the menu bar app. The Python server's health has no `server` field. */
+async function isApp($: EngineInterface, link: Link): Promise<boolean> {
+  return $.http
+    .fetch(`${link.base}/claude/health`)
+    .then(reply => reply.status === 200 && (JSON.parse(reply.text) as { server?: unknown }).server === 'app')
     .catch(() => false)
 }
 

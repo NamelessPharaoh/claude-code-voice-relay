@@ -39,3 +39,9 @@ private func session(_ id: String, running: Bool = false, waiting: Bool = false)
     let three = [session("a"), session("b", running: true), session("c", waiting: true)]
     #expect(summarize(sessions: three, line: closed, keyMissing: true).linkedSessions == 3)
 }
+
+@Test func aPromptAtTheScreenIsNeedsOK() {
+    var held = SessionInfo(id: "a", name: "a", folder: "", running: true)
+    held.atScreen = true
+    #expect(summarize(sessions: [held], line: closed, keyMissing: false).kind == .needsOK)
+}

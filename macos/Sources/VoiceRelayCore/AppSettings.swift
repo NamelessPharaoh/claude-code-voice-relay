@@ -13,6 +13,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speed: Double
     public var narrationSeconds: Double
     public var idleGraceSeconds: Double
+    /// Not used: the hook holds a prompt for at most its own budget. Kept so old files and saves
+    /// keep the field; not shown in Settings.
     public var permissionHoldSeconds: Double
     public var chimes: Bool
     /// Empty means no projects folder is set.

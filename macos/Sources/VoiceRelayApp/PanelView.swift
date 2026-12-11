@@ -166,7 +166,7 @@ private struct SessionCardView: View {
         switch card.state {
         case .idle: return "circle"
         case .working: return "circle.fill"
-        case .waiting: return "exclamationmark.circle.fill"
+        case .waiting, .atScreen: return "exclamationmark.circle.fill"
         }
     }
 
@@ -174,7 +174,7 @@ private struct SessionCardView: View {
         switch card.state {
         case .idle: return .secondary
         case .working: return .blue
-        case .waiting: return .orange
+        case .waiting, .atScreen: return .orange
         }
     }
 
@@ -183,6 +183,7 @@ private struct SessionCardView: View {
         case .idle: return "idle"
         case .working: return "working"
         case .waiting: return "needs your OK"
+        case .atScreen: return "approve on screen"
         }
     }
 }

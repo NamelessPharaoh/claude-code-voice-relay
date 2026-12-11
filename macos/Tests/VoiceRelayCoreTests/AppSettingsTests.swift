@@ -48,3 +48,15 @@ private func tempURL() -> URL {
     #expect(s.voice == "bob")
     #expect(s.model == AppSettings.defaults.model)
 }
+
+@Test func oldFileWithTheHoldSettingStillLoads() throws {
+    // permissionHoldSeconds is no longer shown in Settings; files that have it still load.
+    let json = #"{"voice":"bob","permissionHoldSeconds":45,"idleGraceSeconds":12}"#
+    let url = tempURL()
+    try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(json.utf8).write(to: url)
+    let s = AppSettings.load(from: url)
+    #expect(s.voice == "bob")
+    #expect(s.idleGraceSeconds == 12)
+}

@@ -29,6 +29,12 @@ import Testing
 
     private func phase() async -> LineController.Phase { await controller.phase }
 
+    /// A talk key press held past the hold time: buffers, then opens the line.
+    private func hold() async {
+        await controller.talkStarted()
+        await controller.talkConfirmed()
+    }
+
     private func waitPhase(_ wanted: LineController.Phase) async {
         let controller = controller
         let reached = await eventually { await controller.phase == wanted }
@@ -44,7 +50,7 @@ import Testing
 
     /// Opens the line with a press, ends the turn, and lets the reply finish.
     private func talkTurn() async throws -> FakeLine {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         let line = try #require(lines.last)
@@ -62,7 +68,7 @@ import Testing
     @Test func pressOpensLineChimesAndSendsBufferedAudio() async throws {
         lines.holdNextOpen()
         let controller = controller
-        let press = Task { await controller.talkStarted() }
+        let press = Task { await controller.talkStarted(); await controller.talkConfirmed() }
         let line = try #require(await eventually { lines.last?.openEntered == true } ? lines.last : nil)
         #expect(await phase() == .opening)
         await controller.audio(Data(count: 4))
@@ -87,10 +93,10 @@ import Testing
     @Test func secondPressWhileOpeningReusesConnection() async throws {
         lines.holdNextOpen()
         let controller = controller
-        let press = Task { await controller.talkStarted() }
+        let press = Task { await controller.talkStarted(); await controller.talkConfirmed() }
         let line = try #require(await eventually { lines.last?.openEntered == true } ? lines.last : nil)
         await controller.talkStopped()
-        await controller.talkStarted()
+        await hold()
         await controller.audio(Data(count: 2))
         line.releaseOpen()
         await press.value
@@ -106,7 +112,7 @@ import Testing
     @Test func releaseWhileOpeningCommitsOnceOpen() async throws {
         lines.holdNextOpen()
         let controller = controller
-        let press = Task { await controller.talkStarted() }
+        let press = Task { await controller.talkStarted(); await controller.talkConfirmed() }
         let line = try #require(await eventually { lines.last?.openEntered == true } ? lines.last : nil)
         await controller.audio(Data(count: 4))
         await controller.talkStopped()
@@ -133,7 +139,7 @@ import Testing
     }
 
     @Test func watchdogClosesStuckLine() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         // The reply never ends: no response.done, no server event.
@@ -154,7 +160,7 @@ import Testing
     }
 
     @Test func longReplyNotCutOffBeforePlaybackEnds() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         let line = try #require(lines.last)
@@ -192,13 +198,14 @@ import Testing
             entered.continuation.yield()
             for await _ in release.stream { return }
         }
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
+        await controller.operatorTranscript("say hi", turn: controller.latestTurn)
         let line = try #require(lines.last)
         line.emit(.functionCall(callId: "c1", name: "send_task", arguments: #"{"text":"hi"}"#))
         for await _ in entered.stream { break }
-        await controller.talkStarted()  // barge-in while the tool runs
+        await hold()  // barge-in while the tool runs
         #expect(log.count("cancel") == 1)
         release.continuation.yield()
         line.emit(.responseDone)
@@ -217,7 +224,7 @@ import Testing
 
     @Test func micFailureOnPressDoesNotOpenTheLine() async throws {
         audio.micFails = true
-        await controller.talkStarted()
+        await hold()
         #expect(await phase() == .closed)
         #expect(log.count("open") == 0, "no billed socket without a microphone")
         #expect(await controller.status.error?.hasPrefix("Microphone unavailable") == true)
@@ -256,7 +263,7 @@ import Testing
         line.holdUpdate()
         line.releaseOpen()
         #expect(await eventually { line.updateEntered })
-        await controller.talkStarted()  // pressed while the news is prepared
+        await hold()  // pressed while the news is prepared
         line.releaseUpdate()
         await news.value
         #expect(log.count("nudge") == 0, "no news over the operator")
@@ -290,7 +297,7 @@ import Testing
     }
 
     @Test func errorEventsDoNotFeedWatchdog() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         let line = try #require(lines.last)
@@ -317,7 +324,7 @@ import Testing
     }
 
     @Test func newsWaitsForOperatorTurn() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         _ = await answer("NEWS-MARK")
         await controller.news(.now)
@@ -348,7 +355,7 @@ import Testing
 
     @Test func progressIsToldWhenDueAndIdle() async throws {
         #expect(await brain.handle(.progress(id: "api", line: "PROGRESS-MARK")) == .soon)
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.news(.soon)
         await controller.tick()
@@ -360,7 +367,7 @@ import Testing
     }
 
     @Test func bargeInFlushesPlayback() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         let line = try #require(lines.last)
@@ -368,7 +375,7 @@ import Testing
         await waitPhase(.speaking)
         #expect(log.count("play:6") == 1)
 
-        await controller.talkStarted()
+        await hold()
         #expect(log.count("flush") == 1)
         #expect(log.count("cancel") == 1)
         #expect(await phase() == .open(talking: true))
@@ -388,16 +395,16 @@ import Testing
     @Test func pressAfterReplyEndedStillFlushesQueuedAudio() async throws {
         _ = try await talkTurn()
         #expect(log.count("flush") == 0)
-        await controller.talkStarted()
+        await hold()
         #expect(log.count("flush") == 1, "the reply's audio may still be playing")
         #expect(log.count("cancel") == 0, "no reply in flight to cancel")
     }
 
     @Test func pressBeforeReplyAudioCancelsIt() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
-        await controller.talkStarted()
+        await hold()
         #expect(log.count("cancel") == 1)
         let line = try #require(lines.last)
         line.emit(.audioDelta(Data(count: 6)))
@@ -426,7 +433,7 @@ import Testing
     }
 
     @Test func dropWhileSpeakingReturnsToIdle() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
         let line = try #require(lines.last)
@@ -436,7 +443,7 @@ import Testing
         await waitPhase(.closed)
         #expect(log.count("flush") == 1)
         #expect(await controller.status.error == closeReason(code: 1006))
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         #expect(lines.count == 2, "a new press opens a new line")
         #expect(await controller.status.error == nil)
@@ -444,7 +451,7 @@ import Testing
 
     @Test func failedOpenShowsTheReason() async throws {
         lines.failOpens(with: RealtimeError.closed(code: 4001, reason: "API key or secret rejected"))
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.closed)
         #expect(await controller.status.error == closeReason(code: 4001))
     }
@@ -452,22 +459,33 @@ import Testing
     @Test func toolCallsSeeOnlyThisTurnsWords() async throws {
         _ = await registry.link(id: "shop", name: "shop", folder: "")
         await registry.setWaiting(id: "shop", true)
+        _ = await brain.handle(.waiting(id: "shop", action: "Bash npm test", prompt: "p1"))
         let line = try await talkTurn()
-        await controller.operatorTranscript("yes")
-        await controller.talkStarted()
+        await controller.operatorTranscript("yes", turn: controller.latestTurn)
+        await hold()
         await controller.talkStopped()
+        await controller.operatorTranscript("what does it want", turn: controller.latestTurn)
         line.emit(.functionCall(callId: "c1", name: "approve", arguments: #"{"allow":true}"#))
         await waitLog("toolResult:c1:not sent: to allow, the operator must say yes in their own words")
-        await controller.operatorTranscript("yes, go ahead")
+        line.emit(.audioDelta(Data([0, 0])))
+        await waitPhase(.speaking)
+        // One done for the response that called the tool, one for the reply to its result.
+        line.emit(.responseDone)
+        line.emit(.responseDone)
+        let controller = controller
+        #expect(await eventually { await controller.repliesInFlight == 0 })
+        await hold()
+        await controller.talkStopped()
+        await controller.operatorTranscript("yes, go ahead", turn: controller.latestTurn)
         line.emit(.functionCall(callId: "c2", name: "approve", arguments: #"{"allow":true}"#))
         await waitLog("toolResult:c2:approved in shop")
     }
 
     @Test func operatorTranscriptEndsTheTurn() async throws {
-        await controller.talkStarted()
+        await hold()
         await waitPhase(.open(talking: true))
         await controller.talkStopped()
-        await controller.operatorTranscript("hello there")
+        await controller.operatorTranscript("hello there", turn: controller.latestTurn)
         #expect(await brain.recap.map(\.operatorText) == ["hello there"])
     }
 }

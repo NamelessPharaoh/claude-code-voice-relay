@@ -433,3 +433,52 @@ private func startFake(port: Int, service: String) async -> Fake {
     let kept = try bridgeToken(at: file)
     #expect(kept == "kept-token")
 }
+
+// MARK: - Final review fixes
+
+@Test(.timeLimit(.minutes(1))) func healthSaysItIsTheApp() async throws {
+    try await withBridge { bridge in
+        let reply = try await call(bridge, "GET", "/claude/health", session: nil, bearer: nil)
+        #expect(reply.json["service"] as? String == "voice-relay")
+        #expect(reply.json["server"] as? String == "app", "the hook holds prompts only for the app")
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func aPromptOnTheScreenStaysVisibleUntilTheNextNews() async throws {
+    try await withBridge { bridge in
+        _ = try await link(bridge)
+        _ = await bridge.nextEvent()
+        _ = try await call(bridge, "POST", "/claude/waiting", body: ["action": "Bash ls", "id": "p1"])
+        _ = await bridge.nextEvent()
+        _ = try await call(bridge, "POST", "/claude/waiting", body: ["action": "", "id": "p1", "cleared": true])
+        _ = await bridge.nextEvent()
+        var info = await bridge.registry.all().first
+        #expect(info?.waiting == false, "no voice decision for it any more")
+        #expect(info?.atScreen == true, "Claude Code is stopped at the screen")
+
+        _ = try await call(bridge, "POST", "/claude/progress", body: ["line": "running ls"])
+        _ = await bridge.nextEvent()
+        info = await bridge.registry.all().first
+        #expect(info?.atScreen == false, "progress means the prompt was answered")
+
+        _ = try await call(bridge, "POST", "/claude/waiting", body: ["action": "Bash rm", "id": "p2"])
+        _ = await bridge.nextEvent()
+        _ = try await call(bridge, "POST", "/claude/waiting", body: ["action": "", "id": "p2", "cleared": true])
+        _ = await bridge.nextEvent()
+        _ = try await call(bridge, "POST", "/claude/answer", body: ["answer": "done"])
+        _ = await bridge.nextEvent()
+        #expect(await bridge.registry.all().first?.atScreen == false, "an answer ends it too")
+    }
+}
+
+@Test func emptyTokenFileIsReplacedAt600() throws {
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString).appendingPathComponent("token")
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try " \n".write(to: file, atomically: true, encoding: .utf8)
+    let token = try bridgeToken(at: file)
+    #expect(token.count == 32)
+    #expect(try String(contentsOf: file, encoding: .utf8) == token)
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+}

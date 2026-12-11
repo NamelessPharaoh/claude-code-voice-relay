@@ -9,7 +9,7 @@ public struct IconState: Equatable, Sendable {
         case listening
         /// Blue: a Claude Code session is running a turn.
         case working
-        /// Orange: a session waits for the operator's OK.
+        /// Orange: a session waits for the operator's OK, by voice or at the screen.
         case needsOK
         /// Red: something stops voice-relay from working.
         case problem
@@ -30,7 +30,7 @@ public func summarize(sessions: [SessionInfo], line: LineStatus, keyMissing: Boo
     let kind: IconState.Kind
     if keyMissing || line.error != nil {
         kind = .problem
-    } else if sessions.contains(where: \.waiting) {
+    } else if sessions.contains(where: { $0.waiting || $0.atScreen }) {
         kind = .needsOK
     } else if line.phase.isLive {
         kind = .listening

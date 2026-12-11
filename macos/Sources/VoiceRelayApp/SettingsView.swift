@@ -32,7 +32,6 @@ struct SettingsView: View {
             }
             Section("Claude Code") {
                 secondsStepper("Tell progress at most every", value: $draft.narrationSeconds, range: 10...600)
-                secondsStepper("Hold a permission prompt for", value: $draft.permissionHoldSeconds, range: 5...300)
                 HStack {
                     TextField("Projects folder", text: $draft.projectsFolder, prompt: Text("~/Developer"))
                     Button("Choose…") { chooseFolder() }

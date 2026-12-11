@@ -204,11 +204,12 @@ final class LineAudio: AudioIO {
     private let engine: AudioEngine
     private let transcriber: SpeechTranscriber
     private let chunks: AsyncStream<Data>.Continuation
-    private let transcript: @Sendable (String) -> Void
+    /// The final transcript of a talk turn (empty when nothing was recognized), with the turn id.
+    private let transcript: @Sendable (String, Int) -> Void
 
     init(
         engine: AudioEngine, transcriber: SpeechTranscriber, chunks: AsyncStream<Data>.Continuation,
-        transcript: @escaping @Sendable (String) -> Void
+        transcript: @escaping @Sendable (String, Int) -> Void
     ) {
         self.engine = engine
         self.transcriber = transcriber
@@ -216,13 +217,12 @@ final class LineAudio: AudioIO {
         self.transcript = transcript
     }
 
-    func startCapture() async throws {
+    func startCapture(turn: Int) async throws {
         let transcriber = self.transcriber
         let chunks = self.chunks
         let transcript = self.transcript
-        transcriber.begin { text in
-            if let text { transcript(text) }
-        }
+        // Empty when nothing was heard, so a tool call of this turn need not wait out its timeout.
+        transcriber.begin { text in transcript(text ?? "", turn) }
         do {
             try engine.startCapture(onChunk: { chunks.yield($0) }, onBuffer: { transcriber.append($0) })
         } catch {

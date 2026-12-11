@@ -17,6 +17,8 @@ public actor Brain {
     public static let recapLimit = 12
     static let confirmFirst = "confirm first: read the task back and ask for a yes"
     static let newsRefusal = "not run: tools are off while reporting news"
+    static let approveOnScreen = "not sent: speech recognition is off, so a spoken yes cannot be checked. "
+        + "Tell the operator to approve on screen."
 
     public static let tools: [ToolSpec] = BrainTools.all
 
@@ -47,6 +49,9 @@ public actor Brain {
     private var histories: [String: String] = [:]
     private var names: [String: String] = [:]
     private var turn = 0
+    /// On-device speech recognition works: the operator's words reach `callTool`. Without it a
+    /// spoken yes cannot be checked, so risky tasks and approvals wait for a click.
+    public private(set) var hearing = true
     private var stopping: Set<String> = []
     private var restarting: Set<String> = []
 
@@ -66,6 +71,10 @@ public actor Brain {
     /// New settings apply from the next narration check or folder lookup.
     public func updateSettings(_ settings: AppSettings) {
         self.settings = settings
+    }
+
+    public func setHearing(_ on: Bool) {
+        hearing = on
     }
 
     /// New rules apply from the next `instructions()` call (next line open or update).
@@ -173,6 +182,12 @@ public actor Brain {
         if recap.count > Self.recapLimit { recap.removeFirst(recap.count - Self.recapLimit) }
     }
 
+    /// The voice's reply to the last recorded turn, for the recap.
+    public func noteReply(_ text: String) {
+        guard !recap.isEmpty else { return }
+        recap[recap.count - 1].assistantText = text
+    }
+
     // MARK: - Tools
 
     /// Runs a tool the voice model called and returns the result it reads. `operatorWords` is the
@@ -201,14 +216,19 @@ public actor Brain {
 
     /// Answers a session's permission prompt (a voice approval or a click).
     /// The decision names the prompt (`allow:<id>`), so it answers that prompt and no later one.
-    /// A prompt that went to the screen is no longer waiting, and gets nothing.
-    public func decide(session id: String, allow: Bool) async {
-        guard await registry.all().first(where: { $0.id == id })?.waiting == true else { return }
+    /// A prompt that went to the screen is no longer waiting, and gets nothing; nor does a prompt
+    /// with no id, which the hook would not match. True when the decision was sent.
+    @discardableResult
+    public func decide(session id: String, allow: Bool) async -> Bool {
+        guard await registry.all().first(where: { $0.id == id })?.waiting == true,
+              let prompt = prompts[id], !prompt.isEmpty
+        else { return false }
+        prompts[id] = nil
         let verdict = allow ? "allow" : "deny"
-        let prompt = prompts.removeValue(forKey: id) ?? ""
-        await registry.send(id: id, Command(kind: .decision, text: prompt.isEmpty ? verdict : "\(verdict):\(prompt)"))
+        await registry.send(id: id, Command(kind: .decision, text: "\(verdict):\(prompt)"))
         await registry.setWaiting(id: id, false)
         drop(id, kinds: [.waiting])
+        return true
     }
 
     private func sendTask(_ args: [String: Any], words: String) async -> String {
@@ -219,6 +239,10 @@ public actor Brain {
         let pending = pendingRisky
         pendingRisky = nil
         if let pending, pending.isSame(text), await aims(spoken, at: pending) {
+            guard hearing else {
+                if pendingRisky == nil { pendingRisky = pending }
+                return Self.approveOnScreen
+            }
             if saidNo(words) { return "not sent: the operator said no" }
             guard saidYes(words), turn == pending.turn + 1 else {
                 if pendingRisky == nil { pendingRisky = pending }
@@ -234,7 +258,7 @@ public actor Brain {
         }
         if isRisky(text) {
             pendingRisky = PendingTask(text: text, target: .session(id), turn: turn)
-            return Self.confirmFirst
+            return confirmFirst
         }
         return await send(text, to: id)
     }
@@ -252,7 +276,7 @@ public actor Brain {
         if then.isEmpty { return sent }
         if isRisky(then) {
             pendingRisky = PendingTask(text: then, target: .session(id), turn: turn)
-            return "\(sent). The new instructions are not sent: \(Self.confirmFirst)"
+            return "\(sent). The new instructions are not sent: \(confirmFirst)"
         }
         restarting.insert(id)
         await registry.send(id: id, Command(kind: .task, text: Instructions.quote(then)))
@@ -282,7 +306,7 @@ public actor Brain {
         if task.isEmpty { return result }
         if isRisky(task) {
             pendingRisky = PendingTask(text: task, target: .folder(folder.path), turn: turn)
-            return "\(result) The task is not sent: \(Self.confirmFirst)"
+            return "\(result) The task is not sent: \(confirmFirst)"
         }
         await registry.hold(folder: folder.path, text: Instructions.quote(task))
         return result + " The task goes to it once it links."
@@ -306,15 +330,19 @@ public actor Brain {
         }
         // A permission prompt that waits comes first; else the approval is for the task read back.
         if let target {
+            guard hearing else { return Self.approveOnScreen }
             if allow && (saidNo(words) || !saidYes(words)) {
                 return "not sent: to allow, the operator must say yes in their own words"
             }
-            await decide(session: target.id, allow: allow)
+            guard await decide(session: target.id, allow: allow) else {
+                return "not sent: this prompt cannot be answered by voice. Tell the operator to answer it on screen."
+            }
             return "\(allow ? "approved" : "denied") in \(target.name)"
         }
         guard let pending = pendingRisky else {
             return "not sent: no permission prompt waits and no task waits for a yes"
         }
+        guard hearing else { return Self.approveOnScreen }
         pendingRisky = nil
         if !allow || saidNo(words) { return "not sent: the operator said no" }
         guard saidYes(words), turn == pending.turn + 1, await aims(spoken, at: pending) else {
@@ -325,6 +353,11 @@ public actor Brain {
     }
 
     // MARK: - Private
+
+    /// What a risky task returns: ask for a spoken yes, or for a click when no yes can be heard.
+    private var confirmFirst: String {
+        hearing ? Self.confirmFirst : Self.approveOnScreen
+    }
 
     /// Sends a confirmed task where it was aimed.
     private func deliver(_ pending: PendingTask) async -> String {

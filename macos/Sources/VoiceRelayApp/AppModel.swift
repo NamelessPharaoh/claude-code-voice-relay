@@ -6,87 +6,6 @@ import VoiceRelayCore
 
 private let log = Logger(subsystem: "dev.voice-relay.app", category: "app")
 
-/// A linked Claude Code session as the panel shows it.
-struct SessionCard: Identifiable, Equatable {
-    enum State: Equatable { case idle, working, waiting }
-    let id: String
-    var name: String
-    var folder: String
-    var state: State
-    /// The last progress line, the action waiting for an OK, or the start of the last answer.
-    var detail: String
-    /// When the session entered `state`.
-    var since: Date
-}
-
-struct ConversationLine: Identifiable, Equatable {
-    enum Speaker { case you, agent }
-    let id = UUID()
-    let speaker: Speaker
-    var text: String
-}
-
-/// Something that keeps voice-relay from working, and how to fix it.
-struct Problem: Identifiable, Equatable {
-    var id: String { message }
-    let message: String
-    let fix: String
-}
-
-/// What the floating pill shows.
-enum PillContent: Equatable {
-    case talk(phase: LineController.Phase, caption: String)
-    case approval(SessionCard)
-    case confirmTask(String)
-}
-
-/// Settings and API key the Sendable closures read at call time (the line factory, the opener).
-final class CurrentConfig: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedSettings: AppSettings
-    private var storedKey: String?
-
-    init(settings: AppSettings, apiKey: String?) {
-        storedSettings = settings
-        storedKey = apiKey
-    }
-
-    var settings: AppSettings {
-        get { lock.withLock { storedSettings } }
-        set { lock.withLock { storedSettings = newValue } }
-    }
-
-    var apiKey: String? {
-        get { lock.withLock { storedKey } }
-        set { lock.withLock { storedKey = newValue } }
-    }
-}
-
-/// Opens terminals with the terminal command currently set.
-struct CurrentOpener: SessionOpener {
-    let config: CurrentConfig
-
-    func open(folder: URL, resume: Bool) throws {
-        try TerminalOpener(terminalCommand: config.settings.terminalCommand).open(folder: folder, resume: resume)
-    }
-}
-
-/// The line used while no API key is stored: opening it fails with the fix, with no network.
-struct MissingKeyLine: Line {
-    let events = AsyncStream<ServerEvent> { $0.finish() }
-    func open(instructions: String, tools: [ToolSpec], voice: String) async throws {
-        throw RealtimeError.server("No ElevenLabs API key: add it in Settings")
-    }
-    func update(instructions: String) async throws {}
-    func appendAudio(_ pcm: Data) async {}
-    func commitAudio() async {}
-    func respond() async {}
-    func nudgeNews() async {}
-    func sendToolResult(callId: String, output: String) async {}
-    func cancelResponse() async {}
-    func close() async {}
-}
-
 /// Owns every component and connects them: the talk key, the audio, the line, the brain, the
 /// bridge and the UI state. All UI reads come from here.
 @MainActor
@@ -135,11 +54,13 @@ final class AppModel {
     @ObservationIgnored private var details: [String: (state: SessionCard.State, detail: String, since: Date)] = [:]
     @ObservationIgnored private var agentLine: UUID?
     @ObservationIgnored private var pillDismissed = false
+    /// Speech recognition worked at the last check; nil before the first.
+    @ObservationIgnored private var hearing: Bool?
 
     /// Talk key and transcript events, in the order they happened.
     private enum TalkAction {
-        case start, stop
-        case transcript(String)
+        case start, confirm, stop, cancel, cutOff
+        case transcript(String, turn: Int)
     }
 
     init() {
@@ -157,8 +78,8 @@ final class AppModel {
         let (actionStream, actions) = AsyncStream<TalkAction>.makeStream()
         let (chunkStream, chunks) = AsyncStream<Data>.makeStream()
         self.actions = actions
-        let audio = LineAudio(engine: engine, transcriber: transcriber, chunks: chunks) { text in
-            actions.yield(.transcript(text))
+        let audio = LineAudio(engine: engine, transcriber: transcriber, chunks: chunks) { text, turn in
+            actions.yield(.transcript(text, turn: turn))
         }
         controller = LineController(
             line: {
@@ -174,10 +95,13 @@ final class AppModel {
             for await action in actionStream {
                 switch action {
                 case .start: await controller.talkStarted()
+                case .confirm: await controller.talkConfirmed()
                 case .stop: await controller.talkStopped()
-                case .transcript(let text):
-                    self?.addLine(.you, text)
-                    await controller.operatorTranscript(text)
+                case .cancel: await controller.talkCancelled()
+                case .cutOff: await controller.talkCutOff()
+                case .transcript(let text, let turn):
+                    if !text.isEmpty { self?.addLine(.you, text) }
+                    await controller.operatorTranscript(text, turn: turn)
                 }
             }
         }
@@ -271,7 +195,7 @@ final class AppModel {
         case .waiting(let id, let action, _):
             setDetail(id, action)
         case .cleared(let id, _):
-            setDetail(id, "the prompt is on the screen")
+            setDetail(id, "approve on screen")
         case .answer(let id, let text):
             setDetail(id, text.split(separator: "\n").first.map(String.init) ?? "")
         case .unlinked(let id):
@@ -298,7 +222,8 @@ final class AppModel {
         let monitor = KeyMonitor(
             hotkey: settings.hotkey,
             onPress: { [weak self] in self?.keyPressed() },
-            onRelease: { [weak self] in self?.keyReleased() })
+            onRelease: { [weak self] in self?.keyReleased() },
+            onChord: { [weak self] in self?.keyChord() })
         monitor.start()
         keyMonitor = monitor
     }
@@ -309,11 +234,26 @@ final class AppModel {
             showFirstRun()
             return
         }
-        if talkKey.press(at: .now) == .startTalking { actions.yield(.start) }
+        send(talkKey.press(at: .now))
     }
 
     private func keyReleased() {
-        if talkKey.release(at: .now) == .stopTalking { actions.yield(.stop) }
+        send(talkKey.release(at: .now))
+    }
+
+    private func keyChord() {
+        send(talkKey.chord(at: .now))
+    }
+
+    private func send(_ action: TalkKey.Action) {
+        switch action {
+        case .startTalking: actions.yield(.start)
+        case .confirmTalking: actions.yield(.confirm)
+        case .stopTalking: actions.yield(.stop)
+        case .cancelTalking: actions.yield(.cancel)
+        case .cutOff: actions.yield(.cutOff)
+        case .none: break
+        }
     }
 
     /// Ends talking now, whatever the key state (the pill's close button, a hotkey change).
@@ -326,7 +266,7 @@ final class AppModel {
     // MARK: - Timer
 
     private func tick() {
-        if talkKey.tick(at: .now) == .stopTalking { actions.yield(.stop) }
+        send(talkKey.tick(at: .now))
         let controller = self.controller
         if !tickRunning {
             // `tick` can await an open for seconds: skip ticks until it returns.
@@ -366,7 +306,8 @@ final class AppModel {
         let now = Date()
         var cards: [SessionCard] = []
         for info in infos {
-            let state: SessionCard.State = info.waiting ? .waiting : info.running ? .working : .idle
+            let state: SessionCard.State =
+                info.waiting ? .waiting : info.atScreen ? .atScreen : info.running ? .working : .idle
             var entry = details[info.id] ?? (state: state, detail: "", since: now)
             if entry.state != state {
                 entry.state = state
@@ -479,6 +420,18 @@ final class AppModel {
                 message: "The Fn (Globe) key also opens something else.",
                 fix: "System Settings › Keyboard › Press 🌐 key to: Do Nothing. Or pick another talk key."))
         }
+        let hears = transcriber.isAvailable
+        if !hears {
+            found.append(Problem(
+                message: "Speech recognition is off, so voice approvals and risky tasks need a click on screen.",
+                fix: "System Settings › Privacy & Security › Speech Recognition: turn on voice-relay. "
+                    + "On-device recognition also needs your language in Keyboard › Dictation."))
+        }
+        if hearing != hears {
+            hearing = hears
+            let brain = self.brain
+            Task { await brain.setHearing(hears) }
+        }
         if let bridgeProblem { found.append(bridgeProblem) }
         if problems != found { problems = found }
     }
@@ -556,6 +509,4 @@ final class AppModel {
         keyMissing = trimmed.isEmpty
         checkProblems()
     }
-
-    var transcriberAvailable: Bool { transcriber.isAvailable }
 }
