@@ -167,22 +167,31 @@ import Testing
         #expect(await controller.phase == .open(talking: false))
     }
 
-    @Test func latchRestartsCeilingAfterSend() async {
+    /// Latches, says something, and lets the ceiling send it at a pause. Returns the sent turn.
+    private func latchSentAtCeiling() async -> Int {
         await controller.talkStarted()
         await controller.talkConfirmed(latched: true)
         await waitPhase(.open(talking: true))
-        let firstTurn = await controller.latestTurn
+        let turn = await controller.latestTurn
+        await controller.audio(speech)
         clock.advance(by: .seconds(121))
         await controller.audio(quiet)
         await controller.audio(quiet)
         #expect(log.count("commit") == 1)
+        return turn
+    }
+
+    @Test func latchRestartsCeilingAfterSend() async {
+        let firstTurn = await latchSentAtCeiling()
         #expect(log.count("respond") == 1)
         #expect(log.index("cancel") == nil, "the reply it asked for is not cut off")
         #expect(await controller.phase == .open(talking: true), "still latched")
         #expect(await controller.latestTurn == firstTurn + 1, "a new turn")
         #expect(log.count("startCapture") == 2)
         // The ceiling restarted at the send: a pause 100 s later sends nothing.
-        clock.advance(by: .seconds(100))
+        clock.advance(by: .seconds(50))
+        await controller.audio(speech)
+        clock.advance(by: .seconds(50))
         for _ in 0..<4 { await controller.audio(quiet) }
         await controller.tick()
         #expect(log.count("commit") == 1)
@@ -190,9 +199,49 @@ import Testing
         await controller.audio(quiet)
         await controller.audio(quiet)
         #expect(log.count("commit") == 2)
-        // The tap that ends the latch sends the rest as usual.
+    }
+
+    @Test func tapAfterPauseSendDoesNotCommitAgain() async {
+        _ = await latchSentAtCeiling()
+        await controller.audio(quiet)
         await controller.talkStopped()
-        #expect(log.count("commit") == 3)
+        #expect(log.count("commit") == 1, "nothing was said since the send: \(log.all)")
+        #expect(log.count("respond") == 1)
+        #expect(await controller.phase == .open(talking: false))
+    }
+
+    @Test func longTurnTranscriptAfterTheTapStaysWithIt() async {
+        let turn = await latchSentAtCeiling()
+        await controller.talkStopped()
+        await controller.operatorTranscript("in api run the tests", turn: turn)
+        #expect(await said() == ["in api run the tests"])
+    }
+
+    @Test func silentLatchClosesAfter60s() async {
+        await controller.talkStarted()
+        await controller.talkConfirmed(latched: true)
+        await waitPhase(.open(talking: true))
+        clock.advance(by: .seconds(59))
+        await controller.audio(quiet)
+        await controller.tick()
+        #expect(await controller.phase == .open(talking: true))
+        clock.advance(by: .seconds(1))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.index("chimeClose") != nil)
+        #expect(log.index("commit") == nil, "a silent turn is never sent")
+        #expect(await controller.status.latchesEnded == 1)
+    }
+
+    @Test func silentHoldIsNotSentAtTheBackstop() async {
+        await hold()
+        await waitPhase(.open(talking: true))
+        clock.advance(by: .seconds(150))
+        await controller.audio(quiet)
+        await controller.audio(quiet)
+        await controller.tick()
+        #expect(log.index("commit") == nil)
+        #expect(await controller.phase == .open(talking: true))
     }
 
     @Test func unconfirmedPressDoesNotCutTheVoice() async throws {

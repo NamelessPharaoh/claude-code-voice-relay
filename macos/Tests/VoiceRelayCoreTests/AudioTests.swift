@@ -78,3 +78,16 @@ import Testing
     #expect(abs(pcm16LevelDBFS(sine) - (-23)) < 0.1, "a 0.1 sine is about -23 dBFS")
     #expect(pcm16LevelDBFS(sine) > TalkCeiling.silenceDBFS)
 }
+
+@Test func ceilingNeedsSpeechBeforeAPause() {
+    let start = ContinuousClock.now
+    let late = start.advanced(by: .seconds(121))
+    var silent = TalkCeiling(startedAt: start)
+    let paused = silent.hear(Data(count: 28_800), at: late)
+    #expect(!paused, "silence alone is no pause")
+    #expect(!silent.overdue(at: start.advanced(by: .seconds(200))))
+    var spoken = TalkCeiling(startedAt: start)
+    _ = spoken.hear(toPCM16([Float](repeating: 0.5, count: 2_400)), at: start)
+    let spokeThenPaused = spoken.hear(Data(count: 28_800), at: late)
+    #expect(spokeThenPaused)
+}

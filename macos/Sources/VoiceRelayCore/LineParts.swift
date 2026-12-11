@@ -50,11 +50,14 @@ public struct LineStatus: Equatable, Sendable {
     public var caption: String
     /// Why the line closed or failed to open, until it opens again.
     public var error: String?
+    /// Latches the line ended on its own (forgotten, silent): the talk key must drop its latch.
+    public var latchesEnded: Int
 
-    public init(phase: LineController.Phase, caption: String, error: String?) {
+    public init(phase: LineController.Phase, caption: String, error: String?, latchesEnded: Int = 0) {
         self.phase = phase
         self.caption = caption
         self.error = error
+        self.latchesEnded = latchesEnded
     }
 }
 

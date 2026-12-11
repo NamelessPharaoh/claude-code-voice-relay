@@ -8,19 +8,18 @@ import Foundation
 /// or a chord) sends nothing. A reply that called a tool continues with the tool result; the line
 /// counts the replies it asked for, and is idle once every one ended and the operator is not
 /// talking. `tick()` closes an idle line after the grace period and tells progress news that became
-/// due. A tool call waits for its turn's transcript, at most `transcriptWaitSeconds`. A long talk is
-/// sent at its next pause past the `TalkCeiling`.
+/// due. A tool call waits for its turn's transcript, at most `transcriptWaitSeconds`. See `TalkCeiling`.
 public actor LineController {
-    private enum Connection { case closed, opening, open, closing }
+    enum Connection { case closed, opening, open, closing }
 
     private let makeLine: @Sendable () -> any Line
     private let brain: Brain
     private var settings: AppSettings
-    private let audioIO: any AudioIO
+    let audioIO: any AudioIO
     private let chimes: any ChimePlayer
-    private let clock: any Clock
+    let clock: any Clock
 
-    private var connection = Connection.closed
+    var connection = Connection.closed
     private var line: (any Line)?
     /// Bumped when a line is made or dropped, so a dropped line's events and late awaits are ignored.
     private var generation = 0
@@ -28,14 +27,15 @@ public actor LineController {
     private var buffer = PreBuffer()
 
     /// The talk key is down.
-    private var talking = false
+    var talking = false
     /// The press is a real talk (held or latched): its audio goes to the line.
-    private var confirmed = false
+    var confirmed = false
     /// A talk turn began and is not committed yet.
-    private var turnPending = false
-    private var ceiling = TalkCeiling()
+    var turnPending = false
+    var ceiling = TalkCeiling()
+    var latchesEnded = 0
     /// The operator's turns and transcripts, for tools that check what they said.
-    private var turns = TurnLog()
+    var turns = TurnLog()
     /// Tool calls waiting for the committed turn's transcript, and when they stop waiting.
     private var hearWaiters: [CheckedContinuation<Void, Never>] = []
     private var hearDeadline: ContinuousClock.Instant?
@@ -86,7 +86,7 @@ public actor LineController {
     static let newsReopenHoldSeconds: Double = 60
 
     private var caption = ""
-    private var error: String?
+    var error: String?
 
     public init(
         line: @escaping @Sendable () -> any Line, brain: Brain, settings: AppSettings, audio: any AudioIO,
@@ -109,7 +109,9 @@ public actor LineController {
         }
     }
 
-    public var status: LineStatus { LineStatus(phase: phase, caption: caption, error: error) }
+    public var status: LineStatus {
+        LineStatus(phase: phase, caption: caption, error: error, latchesEnded: latchesEnded)
+    }
 
     // MARK: - Operator
 
@@ -158,25 +160,11 @@ public actor LineController {
         }
     }
 
-    /// Past the ceiling: a hold is sent as on key up; a latch is sent and goes on as a new turn.
-    private func sendAtCeiling() async {
-        guard ceiling.latched, connection == .open else { return await talkStopped() }
-        ceiling = TalkCeiling(startedAt: clock.now, latched: true)
-        await audioIO.stopCapture()
-        guard talking else { return }  // the tap that ends the latch came meanwhile and sends it
-        await endTurn()
-        guard talking else { return }
-        turnPending = true
-        do { try await audioIO.startCapture(turn: turns.press()) } catch {
-            self.error = "Microphone unavailable: \(error.localizedDescription)"
-            await talkCancelled()
-        }
-    }
-
     /// Key up: commits the turn and asks for the reply (once the line is open). A release that came
     /// before any confirm still is a real talk: it confirms first.
     public func talkStopped() async {
         guard talking else { return }
+        if ceiling.silentContinuation { return await talkCancelled() }
         talking = false
         lastActivity = clock.now
         await audioIO.stopCapture()
@@ -193,6 +181,7 @@ public actor LineController {
 
     /// A microphone chunk, PCM16 mono 24 kHz.
     public func audio(_ chunk: Data) async {
+        let paused = talking && ceiling.hear(chunk, at: clock.now)
         if talking && !confirmed {
             buffer.append(chunk)
             return
@@ -202,7 +191,7 @@ public actor LineController {
             buffer.append(chunk)
         case .open where talking:
             await line?.appendAudio(chunk)
-            if talking, confirmed, ceiling.hear(chunk, at: clock.now) { await sendAtCeiling() }
+            if paused, talking { await sendAtCeiling() }
         default:
             break
         }
@@ -257,7 +246,7 @@ public actor LineController {
             if let exchange = turns.giveUp() { record([exchange]) }
             heard()
         }
-        if talking, confirmed, ceiling.overdue(at: now) { await sendAtCeiling() }
+        await ceilingTick(at: now)
         if connection == .open, !talking {
             let idle = expectedDones == 0 && idleSince.map {
                 now >= $0.advanced(by: .seconds(settings.idleGraceSeconds))
@@ -394,7 +383,7 @@ public actor LineController {
         }
     }
 
-    private func endTurn() async {
+    func endTurn() async {
         guard let line else { return }
         turnPending = false
         idleSince = nil
