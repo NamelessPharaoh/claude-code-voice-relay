@@ -8,6 +8,8 @@
     <string>VoiceRelay</string>
     <key>CFBundleDisplayName</key>
     <string>voice-relay</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleExecutable</key>
     <string>VoiceRelayApp</string>
     <key>CFBundlePackageType</key>

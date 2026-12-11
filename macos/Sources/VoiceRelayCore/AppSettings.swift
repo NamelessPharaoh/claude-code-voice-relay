@@ -23,6 +23,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var terminalCommand: String
     /// Extra rules added after the bundled system.md. Empty means none.
     public var rulesFile: String
+    /// Show the app in the Dock and the app switcher as well as the menu bar.
+    public var showInDock: Bool
 
     public static let defaults = AppSettings(
         hotkey: .fn,
@@ -35,7 +37,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         chimes: true,
         projectsFolder: "",
         terminalCommand: "",
-        rulesFile: ""
+        rulesFile: "",
+        showInDock: false
     )
 
     public static var defaultURL: URL {
@@ -46,7 +49,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(
         hotkey: Hotkey, model: String, voice: String, speed: Double,
         narrationSeconds: Double, idleGraceSeconds: Double, permissionHoldSeconds: Double,
-        chimes: Bool, projectsFolder: String, terminalCommand: String, rulesFile: String = ""
+        chimes: Bool, projectsFolder: String, terminalCommand: String, rulesFile: String = "",
+        showInDock: Bool = false
     ) {
         self.hotkey = hotkey
         self.model = model
@@ -59,11 +63,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.projectsFolder = projectsFolder
         self.terminalCommand = terminalCommand
         self.rulesFile = rulesFile
+        self.showInDock = showInDock
     }
 
     private enum CodingKeys: String, CodingKey {
         case hotkey, model, voice, speed, narrationSeconds, idleGraceSeconds
         case permissionHoldSeconds, chimes, projectsFolder, terminalCommand, rulesFile
+        case showInDock
     }
 
     /// Missing fields fall back to defaults; unknown fields are ignored.
@@ -81,6 +87,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         projectsFolder = try c.decodeIfPresent(String.self, forKey: .projectsFolder) ?? d.projectsFolder
         terminalCommand = try c.decodeIfPresent(String.self, forKey: .terminalCommand) ?? d.terminalCommand
         rulesFile = try c.decodeIfPresent(String.self, forKey: .rulesFile) ?? d.rulesFile
+        showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? d.showInDock
     }
 
     /// Returns defaults when the file is missing or unreadable.

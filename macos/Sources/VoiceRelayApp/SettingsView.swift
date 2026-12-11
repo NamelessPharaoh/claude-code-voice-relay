@@ -44,6 +44,11 @@ struct SettingsView: View {
                 Text("Added after the bundled rules, which always apply. Used from the next line.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("App") {
+                Toggle("Show in the Dock", isOn: $draft.showInDock)
+                Text("The menu bar icon stays either way.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("ElevenLabs API key") {
                 APIKeyField(model: model)
             }

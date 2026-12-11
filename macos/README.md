@@ -146,6 +146,9 @@ Realtime line. Note what each run costs.
       permission hold, projects folder, terminal command) is saved to
       `~/.config/voice-relay/app.json` and is still there after a restart.
 - [ ] Turning chimes off and changing the idle grace apply to the next line with no restart.
+- [ ] **Show in the Dock** puts the app icon in the Dock and the app switcher at once. Clicking the
+      Dock icon opens the panel. Cmd-, opens Settings and Cmd-Q quits. Turning it off removes the
+      Dock icon; the menu bar icon and an open Settings window stay.
 
 ### Bridge
 

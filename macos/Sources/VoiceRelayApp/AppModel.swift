@@ -34,6 +34,7 @@ final class AppModel {
     @ObservationIgnored var showSettings: () -> Void = {}
     @ObservationIgnored var showFirstRun: () -> Void = {}
     @ObservationIgnored var stateChanged: () -> Void = {}
+    @ObservationIgnored var dockChanged: (Bool) -> Void = { _ in }
 
     @ObservationIgnored private let config: CurrentConfig
     @ObservationIgnored private let keys = KeychainStore()
@@ -483,6 +484,7 @@ final class AppModel {
     func save(_ new: AppSettings) {
         guard new != settings else { return }
         let hotkeyChanged = new.hotkey != settings.hotkey
+        let dockChanged = new.showInDock != settings.showInDock
         let rules = new.rulesFile != settings.rulesFile ? Self.rules(new) : nil
         settings = new
         config.settings = new
@@ -502,6 +504,7 @@ final class AppModel {
             endTalking()
             startKeyMonitor()
         }
+        if dockChanged { self.dockChanged(new.showInDock) }
         checkProblems()
     }
 

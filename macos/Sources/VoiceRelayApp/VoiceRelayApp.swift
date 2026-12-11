@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import VoiceRelayCore
 
-/// A menu bar app (LSUIElement). The status item, panel and windows are AppKit-owned, so the
+/// A menu bar app (LSUIElement), shown in the Dock too when Settings say so. The status item, panel and windows are AppKit-owned, so the
 /// bridge's `/desktop/open` can show the panel or settings, which `MenuBarExtra` and the
 /// `Settings` scene cannot do from outside a view.
 @main
@@ -46,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.showPanel = { [weak self] in self?.showPanel() }
         model.showSettings = { [weak self] in self?.showSettings() }
         model.showFirstRun = { [weak self] in self?.showFirstRun() }
+        model.dockChanged = { [weak self] show in self?.applyDock(show) }
+        NSApp.mainMenu = makeMainMenu()
+        applyDock(model.settings.showInDock)
         model.stateChanged = { [weak self] in
             guard let self, let model = self.model else { return }
             if let button = self.statusItem.button { MenuBarIcon.apply(model.icon, to: button) }
@@ -53,6 +56,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.start()
     }
+
+    /// A Dock click opens the panel, or brings back an open window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { showPanel() }
+        return true
+    }
+
+    private func applyDock(_ show: Bool) {
+        NSApp.setActivationPolicy(show ? .regular : .accessory)
+        // Leaving the Dock hides the app's windows; keep an open Settings window in front.
+        if !show, settingsWindow?.isVisible == true { present(settingsWindow) }
+    }
+
+    /// Shown only while the app is in the Dock. Edit also makes paste work in text fields.
+    private func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit voice-relay", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        for submenu in [appMenu, editMenu] {
+            let item = NSMenuItem()
+            item.submenu = submenu
+            main.addItem(item)
+        }
+        return main
+    }
+
+    @objc private func openSettings() { showSettings() }
 
     @objc private func togglePanel() {
         if popover.isShown {

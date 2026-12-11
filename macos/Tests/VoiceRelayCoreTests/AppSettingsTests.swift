@@ -17,6 +17,7 @@ private func tempURL() -> URL {
     #expect(d.permissionHoldSeconds == 30)
     #expect(d.chimes == true)
     #expect(d.rulesFile == "")
+    #expect(d.showInDock == false)
 }
 
 
@@ -33,6 +34,7 @@ private func tempURL() -> URL {
     s.projectsFolder = "/tmp/projects"
     s.terminalCommand = "open -a Terminal"
     s.rulesFile = "~/rules.md"
+    s.showInDock = true
     let url = tempURL()
     try s.save(to: url)
     #expect(AppSettings.load(from: url) == s)
@@ -47,6 +49,7 @@ private func tempURL() -> URL {
     let s = AppSettings.load(from: url)
     #expect(s.voice == "bob")
     #expect(s.model == AppSettings.defaults.model)
+    #expect(s.showInDock == false)
 }
 
 @Test func oldFileWithTheHoldSettingStillLoads() throws {
