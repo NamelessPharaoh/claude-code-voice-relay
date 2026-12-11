@@ -115,6 +115,10 @@ bearer token from `~/.config/voice-relay/token` and the header `x-claude-session
 
 - Key down (or latch on): open the socket if closed, `session.update` with instructions (prompt + rules + linked
   sessions + a short recap of the recent conversation, since each connection starts empty), then stream audio.
+- Line-open chime (operator, 2026-12-11): a short chime plays the moment the socket is ready and audio is
+  streaming, so the operator knows to start speaking. Mic audio captured between key down and the chime is
+  buffered and sent once the line is open, so an early start is not lost. A softer chime plays when the line
+  closes. Both chimes can be turned off in Settings.
 - Key up: commit the audio buffer and let the model answer; keep the socket open until the reply and any tool
   round trip finish, then close after an idle grace period (default 10 s, a setting).
 - News while closed (an answer, a waiting permission, or a progress batch due): open, update instructions with the
@@ -216,6 +220,10 @@ Burnstate.app`): native materials, small cards, no web views.
 5. **Classic chain**: `/voice-relay classic` starts the Python server and Chrome window as today, stopping the app's
    bridge first; plain `/voice-relay` uses the app when installed. The app serves `/desktop/open` (`page: client`
    shows the panel, `page: settings` opens Settings) and `/desktop/quit`.
+6. **Distribution (operator, 2026-12-11)**: only the operator uses it for now. Open source on the operator's
+   personal repo, under the repo's MIT license. Built from source with Xcode; ad-hoc signed; no Developer ID, no
+   notarization. README gets build and first-run steps (mic, Input Monitoring, Globe key). No AirNxt-specific
+   names, keys or paths in the code. Minimum macOS 14 (Claude's call: `@Observable` and `MenuBarExtra`).
 7. **Muted**: news is kept, not dropped. The menu bar icon and panel still show it (orange for a waiting
    permission), and it is told at the start of the next conversation through the recap.
 
