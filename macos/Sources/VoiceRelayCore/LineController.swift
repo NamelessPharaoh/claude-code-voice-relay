@@ -33,7 +33,7 @@ public actor LineController {
     /// A talk turn began and is not committed yet.
     var turnPending = false
     var ceiling = TalkCeiling()
-    var latchesEnded = 0
+    var talksEnded = 0
     /// The operator's turns and transcripts, for tools that check what they said.
     var turns = TurnLog()
     /// Tool calls waiting for the committed turn's transcript, and when they stop waiting.
@@ -110,7 +110,7 @@ public actor LineController {
     }
 
     public var status: LineStatus {
-        LineStatus(phase: phase, caption: caption, error: error, latchesEnded: latchesEnded)
+        LineStatus(phase: phase, caption: caption, error: error, talksEnded: talksEnded)
     }
 
     // MARK: - Operator

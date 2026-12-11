@@ -325,8 +325,9 @@ final class AppModel {
             nextIcon.kind = .needsOK
         }
         noteCaption(status.caption)
-        if status.latchesEnded != line.latchesEnded, talkKey.state == .latched {
-            // The line closed a forgotten latch: the next press starts a new talk.
+        if status.talksEnded != line.talksEnded, talkKey.state != .idle {
+            // The line ended the talk at its ceiling: a lost or late key up or tap must not keep the
+            // key in it, so the next press starts a new talk.
             talkKey = TalkKey(doubleTapWindow: .milliseconds(350))
         }
         if line != status { line = status }

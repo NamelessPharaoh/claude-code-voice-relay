@@ -85,7 +85,7 @@ import Testing
     var silent = TalkCeiling(startedAt: start)
     let paused = silent.hear(Data(count: 28_800), at: late)
     #expect(!paused, "silence alone is no pause")
-    #expect(!silent.overdue(at: start.advanced(by: .seconds(200))))
+    #expect(!silent.heardSpeech, "so the backstop ends it without a send")
     var spoken = TalkCeiling(startedAt: start)
     _ = spoken.hear(toPCM16([Float](repeating: 0.5, count: 2_400)), at: start)
     let spokeThenPaused = spoken.hear(Data(count: 28_800), at: late)

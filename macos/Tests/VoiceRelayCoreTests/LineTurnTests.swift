@@ -230,18 +230,59 @@ import Testing
         await waitPhase(.closed)
         #expect(log.index("chimeClose") != nil)
         #expect(log.index("commit") == nil, "a silent turn is never sent")
-        #expect(await controller.status.latchesEnded == 1)
+        #expect(await controller.status.talksEnded == 1)
     }
 
-    @Test func silentHoldIsNotSentAtTheBackstop() async {
+    @Test func silentHoldEndsAtTheBackstopWithoutSending() async {
         await hold()
         await waitPhase(.open(talking: true))
         clock.advance(by: .seconds(150))
         await controller.audio(quiet)
-        await controller.audio(quiet)
         await controller.tick()
-        #expect(log.index("commit") == nil)
-        #expect(await controller.phase == .open(talking: true))
+        #expect(log.index("commit") == nil, "a silent turn is never sent")
+        #expect(log.count("stopCapture") == 1)
+        #expect(await controller.status.talksEnded == 1)
+    }
+
+    @Test func lostKeyUpHoldEndsAfterCeilingSend() async {
+        await hold()
+        await waitPhase(.open(talking: true))
+        await controller.audio(speech)
+        clock.advance(by: .seconds(121))
+        await controller.audio(quiet)
+        await controller.audio(quiet)
+        #expect(log.count("commit") == 1)
+        #expect(log.count("stopCapture") == 1, "the mic is off though no key up came")
+        #expect(await controller.status.talksEnded == 1, "the talk key is told to drop the hold")
+        #expect(await controller.phase == .open(talking: false))
+        // No key up ever comes: the line idles and closes as usual.
+        await settle(try! #require(lines.last), dones: 1)
+        clock.advance(by: .seconds(11))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.count("commit") == 1)
+    }
+
+    @Test func noisyLatchClosesAtTenMinutes() async {
+        await controller.talkStarted()
+        await controller.talkConfirmed(latched: true)
+        await waitPhase(.open(talking: true))
+        // A loud room: never a pause, so each turn is sent at the 150 s backstop.
+        for _ in 0..<20 {
+            clock.advance(by: .seconds(30))
+            await controller.audio(speech)
+            await controller.tick()
+        }
+        #expect(log.count("commit") == 4, "sent at 150, 300, 450 and, at ten minutes, the rest")
+        #expect(await controller.phase == .open(talking: false))
+        #expect(await controller.status.talksEnded == 1)
+        await controller.audio(speech)
+        await settle(try! #require(lines.last), dones: 4)
+        clock.advance(by: .seconds(11))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.index("chimeClose") != nil)
+        #expect(log.count("commit") == 4)
     }
 
     @Test func unconfirmedPressDoesNotCutTheVoice() async throws {

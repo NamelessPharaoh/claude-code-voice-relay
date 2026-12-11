@@ -34,7 +34,8 @@ The app opens a setup window. Each step turns green when it is done.
    minutes is sent at your next short pause (about half a second), or at two and a half minutes
    if you never pause. Nothing you said is dropped. A held talk then ends; a latched line stays
    open for your next turn. A latched line where you say nothing for a minute closes with the
-   close chime, and silence is never sent.
+   close chime, and silence is never sent. A latch ends after 10 minutes in total, whatever
+   the room sounds like.
 4. Hear progress and the answer. Say "stop" to stop a running task.
 5. When a session waits for a permission, say "approve" or "deny", or use the buttons in the panel
    or the pill.
