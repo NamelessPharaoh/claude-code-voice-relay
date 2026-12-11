@@ -38,6 +38,12 @@ public struct LineStatus: Equatable, Sendable {
     public var caption: String
     /// Why the line closed or failed to open, until it opens again.
     public var error: String?
+
+    public init(phase: LineController.Phase, caption: String, error: String?) {
+        self.phase = phase
+        self.caption = caption
+        self.error = error
+    }
 }
 
 /// Owns the Realtime connection: opens it on talk or for news, streams the microphone, plays the

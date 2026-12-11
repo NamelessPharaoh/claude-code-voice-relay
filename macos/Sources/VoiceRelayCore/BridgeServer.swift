@@ -1,6 +1,7 @@
 import Foundation
 import HTTPTypes
 import Hummingbird
+import Security
 import ServiceLifecycle
 
 #if canImport(Darwin)
@@ -275,9 +276,11 @@ public final class BridgeServer: @unchecked Sendable {
 // MARK: - Taking the port
 
 /// Frees `port` for the bridge: asks a running Python voice server to quit, then waits up to
-/// 5 s for the port. True when it is free. `token` is the bearer token that server expects.
+/// 5 s for the port. True when it is free. `token` is the bearer token that server expects; it is
+/// sent only to a server whose `/claude/health` says it is voice-relay. Any other server is left alone.
 public func takePort(_ port: Int, token: String = "") async -> Bool {
     if portIsFree(port) { return true }
+    guard await isVoiceRelay(port) else { return false }
     var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/desktop/quit")!)
     request.httpMethod = "POST"
     request.timeoutInterval = 2
@@ -288,6 +291,17 @@ public func takePort(_ port: Int, token: String = "") async -> Bool {
         try? await Task.sleep(for: .milliseconds(100))
     }
     return portIsFree(port)
+}
+
+/// True when the server on `port` answers `/claude/health` with `"service": "voice-relay"`.
+private func isVoiceRelay(_ port: Int) async -> Bool {
+    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/claude/health")!)
+    request.timeoutInterval = 2
+    guard let (data, response) = try? await URLSession.shared.data(for: request),
+          (response as? HTTPURLResponse)?.statusCode == 200,
+          let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else { return false }
+    return body["service"] as? String == "voice-relay"
 }
 
 func portIsFree(_ port: Int) -> Bool {
@@ -306,4 +320,36 @@ func portIsFree(_ port: Int) -> Bool {
         }
     }
     return bound == 0
+}
+
+// MARK: - Port and token
+
+/// The bridge port: `VOICE_RELAY_PORT` when it is a number in 1024...65535, else 7860.
+public func bridgePort(environment: [String: String] = ProcessInfo.processInfo.environment) -> Int {
+    guard let text = environment["VOICE_RELAY_PORT"], let port = Int(text.trimmingCharacters(in: .whitespaces)),
+          (1024...65535).contains(port) else { return 7860 }
+    return port
+}
+
+/// The bridge token the hook and the Python server share (`~/.config/voice-relay/token`). Creates
+/// it, mode 600, as the hex of 16 random bytes when missing. Never log the result.
+public func bridgeToken(
+    at url: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/voice-relay/token")
+) throws -> String {
+    let manager = FileManager.default
+    if !manager.fileExists(atPath: url.path) {
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var bytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        // Created at 600, so the token is never readable by others, not even for a moment.
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        let written = hex.withCString { write(descriptor, $0, strlen($0)) }
+        guard written == hex.utf8.count else { throw POSIXError(.EIO) }
+    }
+    return try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
 }

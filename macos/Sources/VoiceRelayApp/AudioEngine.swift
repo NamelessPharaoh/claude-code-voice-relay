@@ -28,6 +28,10 @@ final class AudioEngine {
     /// Bumped by `flushPlayback` so completions of dropped buffers are ignored.
     private var generation = 0
     private var idleTask: Task<Void, Never>?
+    /// The capture callbacks, kept so capture can restart after a device change.
+    private var onChunk: (@Sendable (Data) -> Void)?
+    private var onBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private var configurationObserver: (any NSObjectProtocol)?
 
     // MARK: Capture
 
@@ -62,6 +66,8 @@ final class AudioEngine {
             throw error
         }
         isCapturing = true
+        self.onChunk = onChunk
+        self.onBuffer = onBuffer
         idleTask?.cancel()
     }
 
@@ -69,6 +75,8 @@ final class AudioEngine {
         guard isCapturing else { return }
         engine.inputNode.removeTap(onBus: 0)
         isCapturing = false
+        onChunk = nil
+        onBuffer = nil
         scheduleIdleShutdown()
     }
 
@@ -122,7 +130,32 @@ final class AudioEngine {
             enableAdvancedDucking: false, duckingLevel: .min)
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.configurationChanged() }
+        }
         isConfigured = true
+    }
+
+    /// The input or output device changed and the engine stopped: queued playback is gone, and a
+    /// capture in progress restarts on the new device with the new input format.
+    private func configurationChanged() {
+        generation += 1
+        pendingBuffers = 0
+        guard isCapturing, let onChunk else {
+            scheduleIdleShutdown()
+            return
+        }
+        let onBuffer = self.onBuffer
+        engine.inputNode.removeTap(onBus: 0)
+        isCapturing = false
+        do {
+            try startCapture(onChunk: onChunk, onBuffer: onBuffer)
+            log.info("capture restarted after an audio device change")
+        } catch {
+            log.error("capture lost after an audio device change: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func startEngineIfNeeded() throws {
@@ -162,6 +195,50 @@ final class AudioEngine {
             play(recording.drain())
         }
     #endif
+}
+
+/// The line controller's microphone and speaker: capture goes to `chunks` (in order) and to the
+/// on-device transcriber, whose final text per talk turn goes to `transcript`.
+@MainActor
+final class LineAudio: AudioIO {
+    private let engine: AudioEngine
+    private let transcriber: SpeechTranscriber
+    private let chunks: AsyncStream<Data>.Continuation
+    private let transcript: @Sendable (String) -> Void
+
+    init(
+        engine: AudioEngine, transcriber: SpeechTranscriber, chunks: AsyncStream<Data>.Continuation,
+        transcript: @escaping @Sendable (String) -> Void
+    ) {
+        self.engine = engine
+        self.transcriber = transcriber
+        self.chunks = chunks
+        self.transcript = transcript
+    }
+
+    func startCapture() async throws {
+        let transcriber = self.transcriber
+        let chunks = self.chunks
+        let transcript = self.transcript
+        transcriber.begin { text in
+            if let text { transcript(text) }
+        }
+        do {
+            try engine.startCapture(onChunk: { chunks.yield($0) }, onBuffer: { transcriber.append($0) })
+        } catch {
+            transcriber.cancel()
+            throw error
+        }
+    }
+
+    func stopCapture() async {
+        engine.stopCapture()
+        transcriber.finish()
+    }
+
+    func play(_ pcm: Data) async { engine.play(pcm) }
+
+    func flushPlayback() async { engine.flushPlayback() }
 }
 
 /// Converts microphone buffers to PCM16 mono 24 kHz. Runs only on the single

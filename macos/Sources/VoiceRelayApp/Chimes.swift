@@ -29,3 +29,15 @@ enum Chimes {
         return toPCM16(samples)
     }
 }
+
+/// The line controller's chimes, played through the shared audio engine.
+@MainActor
+final class LineChimes: ChimePlayer {
+    private let engine: AudioEngine
+
+    init(engine: AudioEngine) { self.engine = engine }
+
+    func playOpen() async { Chimes.playOpen(on: engine) }
+
+    func playClose() async { Chimes.playClose(on: engine) }
+}

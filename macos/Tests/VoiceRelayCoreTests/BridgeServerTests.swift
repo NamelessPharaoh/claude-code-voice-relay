@@ -337,10 +337,14 @@ private final class Fake: @unchecked Sendable {
     #expect(await takePort(freePort()))
 }
 
-@Test(.timeLimit(.minutes(1))) func bindRetriesAfterQuittingPythonServer() async throws {
-    let port = freePort()
+/// A server on `port` that answers `/claude/health` as `service`, and quits 0.2 s after `/desktop/quit`.
+private func startFake(port: Int, service: String) async -> Fake {
     let fake = Fake()
     let router = Router()
+    router.get("claude/health") { _, _ in
+        let data = try JSONSerialization.data(withJSONObject: ["service": service, "problems": [String]()])
+        return Response(status: .ok, body: .init(byteBuffer: .init(data: data)))
+    }
     router.post("desktop/quit") { request, _ in
         fake.authorization = request.headers[.authorization]
         Task {  // the Python server quits 0.2 s after it answers
@@ -360,6 +364,12 @@ private final class Fake: @unchecked Sendable {
     )
     fake.task = Task { try await app.runService() }
     for await _ in running { break }
+    return fake
+}
+
+@Test(.timeLimit(.minutes(1))) func bindRetriesAfterQuittingPythonServer() async throws {
+    let port = freePort()
+    let fake = await startFake(port: port, service: "voice-relay")
     #expect(portIsFree(port) == false)
 
     #expect(await takePort(port, token: token))
@@ -371,6 +381,16 @@ private final class Fake: @unchecked Sendable {
     await server.stop()
 }
 
+@Test(.timeLimit(.minutes(1))) func takePortLeavesOtherServersAlone() async throws {
+    let port = freePort()
+    let fake = await startFake(port: port, service: "something-else")
+    #expect(await takePort(port, token: token) == false)
+    #expect(fake.authorization == nil)
+    #expect(portIsFree(port) == false)
+    fake.task?.cancel()
+    _ = await fake.task?.result
+}
+
 @Test(.timeLimit(.minutes(1))) func takePortGivesUpWhenNothingQuits() async throws {
     let port = freePort()
     let (_, continuation) = AsyncStream<BridgeEvent>.makeStream()
@@ -379,4 +399,30 @@ private final class Fake: @unchecked Sendable {
     let second = BridgeServer(port: port, token: "other", registry: SessionRegistry(), events: continuation)
     await #expect(throws: (any Error).self) { try await second.start() }
     await first.stop()
+}
+
+// MARK: - Port and token
+
+@Test func portComesFromTheEnvironment() {
+    #expect(bridgePort(environment: [:]) == 7860)
+    #expect(bridgePort(environment: ["VOICE_RELAY_PORT": "7900"]) == 7900)
+    #expect(bridgePort(environment: ["VOICE_RELAY_PORT": "80"]) == 7860)
+    #expect(bridgePort(environment: ["VOICE_RELAY_PORT": "many"]) == 7860)
+}
+
+@Test func tokenIsCreatedPrivateAndKept() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("token-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appendingPathComponent("token")
+    let first = try bridgeToken(at: file)
+    #expect(first.count == 32)
+    let isHex = first.allSatisfy(\.isHexDigit)
+    #expect(isHex)
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    let again = try bridgeToken(at: file)
+    #expect(again == first)
+    try "  kept-token\n".write(to: file, atomically: true, encoding: .utf8)
+    let kept = try bridgeToken(at: file)
+    #expect(kept == "kept-token")
 }

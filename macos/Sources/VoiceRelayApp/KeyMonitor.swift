@@ -35,12 +35,30 @@ final class KeyMonitor {
             return event
         }
         monitors = [global, local].compactMap { $0 }
+        hasGlobalMonitor = global != nil
     }
 
+    /// Stops watching. A key that is down counts as released, so talking cannot get stuck on.
     func stop() {
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors = []
-        isDown = false
+        hasGlobalMonitor = false
+        if isDown {
+            isDown = false
+            onRelease()
+        }
+    }
+
+    /// The monitor for other apps is installed. It gets events only with `canListenGlobally`.
+    private(set) var hasGlobalMonitor = false
+
+    /// True when macOS lets this app see keys pressed in other apps: Input Monitoring (or
+    /// Accessibility) is on for it.
+    static var canListenGlobally: Bool { CGPreflightListenEventAccess() || AXIsProcessTrusted() }
+
+    /// Shows the system prompt for Input Monitoring, once; later it only lists the app there.
+    static func requestListenAccess() {
+        _ = CGRequestListenEventAccess()
     }
 
     private func handle(_ event: NSEvent) {
