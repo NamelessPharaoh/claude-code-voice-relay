@@ -13,6 +13,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN_DIR/VoiceRelayApp" "$APP/Contents/MacOS/VoiceRelayApp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/system.md "$APP/Contents/Resources/system.md"
 
 codesign --force --sign - --entitlements Resources/VoiceRelay.entitlements "$APP"
 echo "Built $APP"
