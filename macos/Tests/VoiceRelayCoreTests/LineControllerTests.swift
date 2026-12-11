@@ -130,6 +130,57 @@ import Testing
         #expect(close < chime)
     }
 
+    @Test func watchdogClosesStuckLine() async throws {
+        await controller.talkStarted()
+        await waitPhase(.open(talking: true))
+        await controller.talkStopped()
+        // The reply never ends: no response.done, no server event.
+        clock.advance(by: .seconds(29))
+        await controller.tick()
+        #expect(await phase() == .open(talking: false))
+        clock.advance(by: .seconds(2))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.count("close") == 1)
+        #expect(log.count("chimeClose") == 1)
+        // The reply count was reset: a new line idles and closes normally.
+        _ = try await talkTurn()
+        clock.advance(by: .seconds(11))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(lines.count == 2)
+    }
+
+    @Test func longReplyNotCutOffBeforePlaybackEnds() async throws {
+        await controller.talkStarted()
+        await waitPhase(.open(talking: true))
+        await controller.talkStopped()
+        let line = try #require(lines.last)
+        line.emit(.audioDelta(Data(count: 15 * 48_000)))  // 15 s of audio
+        await waitPhase(.speaking)
+        line.emit(.responseDone)
+        await waitPhase(.open(talking: false))
+        clock.advance(by: .seconds(24))
+        await controller.tick()
+        #expect(await phase() == .open(talking: false), "grace counts from the end of playback")
+        clock.advance(by: .seconds(2))
+        await controller.tick()
+        await waitPhase(.closed)
+    }
+
+    @Test func updatedSettingsApplyAtRuntime() async throws {
+        var settings = AppSettings.defaults
+        settings.chimes = false
+        settings.idleGraceSeconds = 2
+        await controller.updateSettings(settings)
+        _ = try await talkTurn()
+        clock.advance(by: .seconds(3))
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.count("chimeOpen") == 0)
+        #expect(log.count("chimeClose") == 0)
+    }
+
     @Test func newsOpensLineAndNudges() async throws {
         #expect(await answer("NEWS-MARK") == .now)
         await controller.news(.now)

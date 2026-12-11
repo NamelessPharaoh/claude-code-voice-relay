@@ -59,7 +59,7 @@ public actor LineController {
 
     private let makeLine: @Sendable () -> any Line
     private let brain: Brain
-    private let settings: AppSettings
+    private var settings: AppSettings
     private let audioIO: any AudioIO
     private let chimes: any ChimePlayer
     private let clock: any Clock
@@ -86,6 +86,14 @@ public actor LineController {
     /// The operator cut the reply off: its output is dropped until its `response.done`.
     private var cancelled = false
     private var idleSince: ContinuousClock.Instant?
+    /// When the queued model audio finishes playing (PCM16 mono 24 kHz = 48,000 bytes/s).
+    private var playbackEnds: ContinuousClock.Instant?
+    /// The last server event, or our last turn, nudge or tool result: the billing watchdog's clock.
+    private var lastActivity: ContinuousClock.Instant?
+
+    /// No server event for this long on an open line, with the operator silent: close it.
+    public static let watchdogSeconds: Double = 30
+    static let playbackBytesPerSecond: Double = 48_000
 
     private var muted = false
     /// News to tell now is waiting for the operator's turn, the open line, or an unmute.
@@ -151,6 +159,7 @@ public actor LineController {
     public func talkStopped() async {
         guard talking else { return }
         talking = false
+        lastActivity = clock.now
         await audioIO.stopCapture()
         switch connection {
         case .open:
@@ -200,12 +209,26 @@ public actor LineController {
         await deliverNews()
     }
 
-    /// Call periodically: closes the line after the idle grace, and tells news that became due.
+    /// Settings changed: chimes and idle grace apply from now on.
+    public func updateSettings(_ settings: AppSettings) async {
+        self.settings = settings
+        await tick()
+    }
+
+    /// Call periodically: closes the line after the idle grace (counted from the end of playback),
+    /// or when no server event came for `watchdogSeconds` (a reply that never ended must not keep a
+    /// billed socket open), and tells news that became due.
     public func tick() async {
-        if connection == .open, !talking, expectedDones == 0, let idleSince,
-           clock.now >= idleSince.advanced(by: .seconds(settings.idleGraceSeconds)) {
-            await closeLine()
-            return
+        let now = clock.now
+        if connection == .open, !talking {
+            let idle = expectedDones == 0 && idleSince.map {
+                now >= $0.advanced(by: .seconds(settings.idleGraceSeconds))
+            } == true
+            let stuck = lastActivity.map { now >= $0.advanced(by: .seconds(Self.watchdogSeconds)) } == true
+            if idle || stuck {
+                await closeLine()
+                return
+            }
         }
         await deliverNews()
     }
@@ -252,6 +275,7 @@ public actor LineController {
         }
         guard generation == gen else { return }
         connection = .open
+        lastActivity = clock.now
         if talking { return }
         if turnPending {
             await endTurn()
@@ -297,6 +321,8 @@ public actor LineController {
         speaking = false
         cancelled = false
         idleSince = nil
+        playbackEnds = nil
+        lastActivity = nil
     }
 
     // MARK: - Turns and replies
@@ -305,6 +331,7 @@ public actor LineController {
         guard let line else { return }
         turnPending = false
         idleSince = nil
+        lastActivity = clock.now
         expectedDones += 1
         await line.commitAudio()
         await line.respond()
@@ -320,12 +347,15 @@ public actor LineController {
             // Interrupted news stays in the brain's news block (not told).
             duringNews = false
         }
+        playbackEnds = nil
         await audioIO.flushPlayback()
         if inFlight { await line?.cancelResponse() }
     }
 
     private func markIdle() {
-        if !talking && expectedDones == 0 && connection == .open { idleSince = clock.now }
+        guard !talking && expectedDones == 0 && connection == .open else { return }
+        let now = clock.now
+        idleSince = max(now, playbackEnds ?? now)
     }
 
     /// Tells kept news when the line is free: no talk, no reply in flight, not muted. Opens the
@@ -378,6 +408,7 @@ public actor LineController {
         expectedDones += 1
         duringNews = true
         caption = ""
+        lastActivity = clock.now
         await line.nudgeNews()
     }
 
@@ -385,10 +416,14 @@ public actor LineController {
 
     private func handle(_ event: ServerEvent, generation gen: Int) async {
         guard gen == generation else { return }
+        lastActivity = clock.now
         switch event {
         case .audioDelta(let pcm):
             guard !cancelled else { return }
             speaking = true
+            let now = clock.now
+            playbackEnds = max(now, playbackEnds ?? now)
+                .advanced(by: .seconds(Double(pcm.count) / Self.playbackBytesPerSecond))
             await audioIO.play(pcm)
         case .transcriptDelta(let text):
             guard !cancelled else { return }
@@ -401,6 +436,7 @@ public actor LineController {
                 name: name, arguments: arguments, duringNews: duringNews, operatorWords: words)
             guard gen == generation, let line else { return }
             expectedDones += 1
+            lastActivity = clock.now
             await line.sendToolResult(callId: callId, output: output)
         case .responseDone:
             await responseEnded()
