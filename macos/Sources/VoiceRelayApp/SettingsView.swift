@@ -38,6 +38,12 @@ struct SettingsView: View {
                     Button("Choose…") { chooseFolder() }
                 }
                 TextField("Terminal command", text: $draft.terminalCommand, prompt: Text("Terminal"))
+                HStack {
+                    TextField("Rules file", text: $draft.rulesFile, prompt: Text("None: bundled rules only"))
+                    Button("Choose…") { chooseRulesFile() }
+                }
+                Text("Added after the bundled rules, which always apply. Used from the next line.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("ElevenLabs API key") {
                 APIKeyField(model: model)
@@ -61,6 +67,14 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url { draft.projectsFolder = url.path }
+    }
+
+    private func chooseRulesFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url { draft.rulesFile = url.path }
     }
 }
 
@@ -100,6 +114,7 @@ struct APIKeyField: View {
 struct HotkeyPicker: View {
     @Binding var hotkey: Hotkey
     @State private var monitor: Any?
+    @State private var rejected: String?
 
     private enum Choice: Hashable { case fn, control, option, command, shortcut }
 
@@ -118,6 +133,9 @@ struct HotkeyPicker: View {
                     Spacer()
                     Button(monitor == nil ? "Record" : "Press the keys…") { record() }
                 }
+            }
+            if let rejected {
+                Text(rejected).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         .onDisappear { stopRecording() }
@@ -148,10 +166,18 @@ struct HotkeyPicker: View {
 
     private func record() {
         guard monitor == nil else { return }
+        rejected = nil
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode != UInt16(kVK_Escape) {
                 let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                hotkey = .key(keyCode: event.keyCode, modifiers: modifiers.rawValue)
+                let recorded = Hotkey.key(keyCode: event.keyCode, modifiers: modifiers.rawValue)
+                if recorded.isAllowed {
+                    hotkey = recorded
+                } else {
+                    // The talk key is watched in every app: a bare key would fire on every press of it.
+                    rejected = "\(recorded.displayName) alone would talk every time you type it. "
+                        + "Hold Shift, Control, Option or Command with it, or use F13 to F20."
+                }
             }
             stopRecording()
             return nil

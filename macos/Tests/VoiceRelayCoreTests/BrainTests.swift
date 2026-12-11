@@ -114,6 +114,23 @@ private func json(_ object: [String: Any]) -> String {
         #expect(!news.contains("runs make lint"))
     }
 
+    @Test func updatedSettingsAndRulesApplyAtRuntime() async {
+        await link("api")
+        _ = await brain.handle(.progress(id: "api", line: "reads the log"))
+        _ = await brain.takeNews()
+        _ = await brain.handle(.progress(id: "api", line: "runs the tests"))
+        var faster = AppSettings.defaults
+        faster.narrationSeconds = 10
+        await brain.updateSettings(faster)
+        clock.advance(by: .seconds(10))
+        #expect(await brain.takeNews()?.contains("api: runs the tests") == true)
+
+        #expect(await brain.instructions().hasPrefix("RULES"))
+        await brain.updateRules("NEW RULES")
+        let instructions = await brain.instructions()
+        #expect(instructions.hasPrefix("NEW RULES"))
+    }
+
     @Test func progressOfTwoSessionsIsOneNarration() async {
         await link("shop")
         await link("api")

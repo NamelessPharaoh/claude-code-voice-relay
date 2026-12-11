@@ -4,6 +4,22 @@ public enum Hotkey: Codable, Equatable, Sendable {
     case fn
     case modifier(UInt)
     case key(keyCode: UInt16, modifiers: UInt)
+
+    /// Shift, Control, Option, Command (NSEvent.ModifierFlags raw values).
+    public static let talkModifiers: UInt = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+    /// F13 to F20: keys no app types with, so they can stand alone.
+    public static let standaloneKeyCodes: Set<UInt16> = [105, 107, 113, 106, 64, 79, 80, 90]
+
+    /// A talk key is watched in every app, so a bare typing key would fire on every press.
+    /// Fn is fine; anything else needs Shift, Control, Option or Command, or must be F13 to F20.
+    public var isAllowed: Bool {
+        switch self {
+        case .fn: true
+        case .modifier(let flags): flags & Hotkey.talkModifiers != 0
+        case .key(let code, let flags):
+            flags & Hotkey.talkModifiers != 0 || Hotkey.standaloneKeyCodes.contains(code)
+        }
+    }
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
@@ -19,6 +35,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var projectsFolder: String
     /// Empty means the system terminal.
     public var terminalCommand: String
+    /// Extra rules added after the bundled system.md. Empty means none.
+    public var rulesFile: String
 
     public static let defaults = AppSettings(
         hotkey: .fn,
@@ -30,7 +48,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         permissionHoldSeconds: 30,
         chimes: true,
         projectsFolder: "",
-        terminalCommand: ""
+        terminalCommand: "",
+        rulesFile: ""
     )
 
     public static var defaultURL: URL {
@@ -41,7 +60,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(
         hotkey: Hotkey, model: String, voice: String, speed: Double,
         narrationSeconds: Double, idleGraceSeconds: Double, permissionHoldSeconds: Double,
-        chimes: Bool, projectsFolder: String, terminalCommand: String
+        chimes: Bool, projectsFolder: String, terminalCommand: String, rulesFile: String = ""
     ) {
         self.hotkey = hotkey
         self.model = model
@@ -53,11 +72,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.chimes = chimes
         self.projectsFolder = projectsFolder
         self.terminalCommand = terminalCommand
+        self.rulesFile = rulesFile
     }
 
     private enum CodingKeys: String, CodingKey {
         case hotkey, model, voice, speed, narrationSeconds, idleGraceSeconds
-        case permissionHoldSeconds, chimes, projectsFolder, terminalCommand
+        case permissionHoldSeconds, chimes, projectsFolder, terminalCommand, rulesFile
     }
 
     /// Missing fields fall back to defaults; unknown fields are ignored.
@@ -74,6 +94,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         chimes = try c.decodeIfPresent(Bool.self, forKey: .chimes) ?? d.chimes
         projectsFolder = try c.decodeIfPresent(String.self, forKey: .projectsFolder) ?? d.projectsFolder
         terminalCommand = try c.decodeIfPresent(String.self, forKey: .terminalCommand) ?? d.terminalCommand
+        rulesFile = try c.decodeIfPresent(String.self, forKey: .rulesFile) ?? d.rulesFile
     }
 
     /// Returns defaults when the file is missing or unreadable.

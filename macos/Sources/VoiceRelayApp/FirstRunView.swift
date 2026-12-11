@@ -18,6 +18,7 @@ struct FirstRunView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     microphone
                     speech
+                    accessibility
                     inputMonitoring
                     if model.settings.hotkey == .fn { globeKey }
                     apiKey
@@ -68,14 +69,27 @@ struct FirstRunView: View {
         }
     }
 
-    private var inputMonitoring: some View {
+    private var accessibility: some View {
         Step(
-            title: "Input Monitoring", done: KeyMonitor.canListenGlobally,
-            detail: "Lets voice-relay see the talk key while you work in other apps. "
-                + "System Settings › Privacy & Security › Input Monitoring: turn on voice-relay, "
+            title: "Accessibility", done: KeyMonitor.canListenGlobally,
+            detail: "Required. Lets voice-relay see the talk key while you work in other apps. "
+                + "System Settings › Privacy & Security › Accessibility: turn on voice-relay, "
                 + "then quit and reopen voice-relay."
         ) {
             if !KeyMonitor.canListenGlobally {
+                Button("Allow") { KeyMonitor.requestAccessibility() }
+                Button("Open Settings") { openSettings("Privacy_Accessibility") }
+            }
+        }
+    }
+
+    private var inputMonitoring: some View {
+        Step(
+            title: "Input Monitoring (if asked)", done: KeyMonitor.hasInputMonitoring,
+            detail: "Some macOS versions also ask for this before keys from other apps arrive. "
+                + "System Settings › Privacy & Security › Input Monitoring: turn on voice-relay."
+        ) {
+            if !KeyMonitor.hasInputMonitoring {
                 Button("Open Settings") {
                     KeyMonitor.requestListenAccess()
                     openSettings("Privacy_ListenEvent")

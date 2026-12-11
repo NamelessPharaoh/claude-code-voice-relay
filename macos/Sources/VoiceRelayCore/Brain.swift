@@ -28,9 +28,9 @@ public actor Brain {
     }
 
     private let registry: SessionRegistry
-    private let settings: AppSettings
+    private var settings: AppSettings
     private let opener: any SessionOpener
-    private let rules: String
+    private var rules: String
     private let clock: any Clock
 
     /// A risky task read back to the operator, waiting for their yes or a click.
@@ -60,6 +60,16 @@ public actor Brain {
     }
 
     // MARK: - Instructions and news
+
+    /// New settings apply from the next narration check or folder lookup.
+    public func updateSettings(_ settings: AppSettings) {
+        self.settings = settings
+    }
+
+    /// New rules apply from the next `instructions()` call (next line open or update).
+    public func updateRules(_ rules: String) {
+        self.rules = rules
+    }
 
     /// The session instructions: rules, linked sessions, recap, background history, then the news block.
     public func instructions() async -> String {

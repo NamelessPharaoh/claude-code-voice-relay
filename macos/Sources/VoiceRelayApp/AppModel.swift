@@ -152,7 +152,7 @@ final class AppModel {
         port = bridgePort()
         talkKey = TalkKey(doubleTapWindow: .milliseconds(350))
 
-        brain = Brain(registry: registry, settings: settings, opener: CurrentOpener(config: config), rules: Self.rules())
+        brain = Brain(registry: registry, settings: settings, opener: CurrentOpener(config: config), rules: Self.rules(settings))
 
         let (actionStream, actions) = AsyncStream<TalkAction>.makeStream()
         let (chunkStream, chunks) = AsyncStream<Data>.makeStream()
@@ -163,7 +163,8 @@ final class AppModel {
         controller = LineController(
             line: {
                 guard let key = config.apiKey else { return MissingKeyLine() }
-                return RealtimeConnection(transport: URLSessionSocket(), apiKey: key, model: config.settings.model)
+                return RealtimeConnection(transport: URLSessionSocket(), apiKey: key, model: config.settings.model,
+                    speed: config.settings.speed)
             },
             brain: brain, settings: settings, audio: audio, chimes: LineChimes(engine: engine))
 
@@ -185,16 +186,29 @@ final class AppModel {
         }
     }
 
-    /// The bundled system prompt, plus the operator's `~/.config/voice-relay/rules.md` when present.
-    private static func rules() -> String {
+    /// The rules file from settings, with `~` expanded; nil when none is set.
+    private static func rulesFileURL(_ settings: AppSettings) -> URL? {
+        let path = settings.rulesFile.trimmingCharacters(in: .whitespaces)
+        guard !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+    }
+
+    /// The bundled system prompt, plus the settings rules file when one is set. The file adds
+    /// to system.md rather than replacing it, so the bundled safety rules always apply.
+    private static func rules(_ settings: AppSettings) -> String {
         var parts: [String] = []
         if let prompt = Instructions.systemPrompt(in: .main) {
             parts.append(prompt)
         } else {
             log.error("system.md is missing from the app bundle; the voice runs without its rules")
         }
-        let extra = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/voice-relay/rules.md")
-        if let text = try? String(contentsOf: extra, encoding: .utf8), !text.isEmpty { parts.append(text) }
+        if let url = rulesFileURL(settings) {
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                if !text.isEmpty { parts.append(text) }
+            } else {
+                log.error("The rules file could not be read; the voice runs with the bundled rules only")
+            }
+        }
         return parts.joined(separator: "\n\n")
     }
 
@@ -279,6 +293,11 @@ final class AppModel {
     // MARK: - Talk key
 
     private func startKeyMonitor() {
+        // A talk key without a modifier would fire on every press in every app; checkProblems says so.
+        guard settings.hotkey.isAllowed else {
+            keyMonitor = nil
+            return
+        }
         let monitor = KeyMonitor(
             hotkey: settings.hotkey,
             onPress: { [weak self] in self?.keyPressed() },
@@ -447,11 +466,20 @@ final class AppModel {
                 message: "voice-relay may not use the microphone.",
                 fix: "System Settings › Privacy & Security › Microphone: turn on voice-relay."))
         }
-        if !KeyMonitor.canListenGlobally || keyMonitor?.hasGlobalMonitor == false {
+        if !settings.hotkey.isAllowed {
+            found.append(Problem(
+                message: "The talk key has no modifier, so it is off.",
+                fix: "Settings › Talk key: add Shift, Control, Option or Command, or use F13 to F20."))
+        } else if !KeyMonitor.canListenGlobally || keyMonitor?.hasGlobalMonitor == false {
             found.append(Problem(
                 message: "voice-relay cannot see the talk key in other apps.",
-                fix: "System Settings › Privacy & Security › Input Monitoring: turn on voice-relay, "
+                fix: "System Settings › Privacy & Security › Accessibility: turn on voice-relay, "
                     + "then quit and reopen voice-relay."))
+        }
+        if let url = Self.rulesFileURL(settings), !FileManager.default.isReadableFile(atPath: url.path) {
+            found.append(Problem(
+                message: "The rules file cannot be read, so only the bundled rules apply.",
+                fix: "Settings › Rules file: choose a readable file, or clear it."))
         }
         if settings.hotkey == .fn && !GlobeKeyCheck.isDoNothing() {
             found.append(Problem(
@@ -500,10 +528,12 @@ final class AppModel {
         }
     }
 
-    /// Saves and applies settings. Model and voice apply to the next line; the talk key at once.
+    /// Saves and applies settings. Model, voice, speed and rules apply from the next line open
+    /// or update; narration timing, the projects folder and the talk key at once.
     func save(_ new: AppSettings) {
         guard new != settings else { return }
         let hotkeyChanged = new.hotkey != settings.hotkey
+        let rules = new.rulesFile != settings.rulesFile ? Self.rules(new) : nil
         settings = new
         config.settings = new
         do {
@@ -511,8 +541,12 @@ final class AppModel {
         } catch {
             notice = "Settings not saved: \(error.localizedDescription)"
         }
-        let controller = self.controller
-        Task { await controller.updateSettings(new) }
+        let controller = self.controller, brain = self.brain
+        Task {
+            await brain.updateSettings(new)
+            if let rules { await brain.updateRules(rules) }
+            await controller.updateSettings(new)
+        }
         if hotkeyChanged {
             keyMonitor?.stop()
             endTalking()

@@ -23,6 +23,7 @@ public actor RealtimeConnection {
     private let transport: any SocketTransport
     private let apiKey: String
     private let model: String
+    private let speed: Double
     private let ackTimeout: Duration
     private let continuation: AsyncStream<ServerEvent>.Continuation
 
@@ -36,10 +37,11 @@ public actor RealtimeConnection {
     private var closure: (code: Int, reason: String)?
     private var isOpen = false
 
-    public init(transport: any SocketTransport, apiKey: String, model: String, ackTimeout: Duration = .seconds(10)) {
+    public init(transport: any SocketTransport, apiKey: String, model: String, speed: Double = 1.0, ackTimeout: Duration = .seconds(10)) {
         self.transport = transport
         self.apiKey = apiKey
         self.model = model
+        self.speed = speed
         self.ackTimeout = ackTimeout
         (events, continuation) = AsyncStream.makeStream()
     }
@@ -122,7 +124,7 @@ public actor RealtimeConnection {
             "output_modalities": ["audio"],
         ]
         // Push-to-talk: the app commits each turn and asks for the reply itself.
-        session["audio"] = ["input": ["turn_detection": NSNull()], "output": ["voice": voice]]
+        session["audio"] = ["input": ["turn_detection": NSNull()], "output": ["voice": voice, "speed": speed]]
         // Mark the ack as not yet seen before sending, so a fast reply is never missed.
         seen.remove("session.updated")
         try await transport.send(encode(["type": "session.update", "session": session]))

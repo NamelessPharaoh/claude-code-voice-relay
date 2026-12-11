@@ -2,7 +2,7 @@ import AppKit
 import VoiceRelayCore
 
 /// Watches the configured hotkey globally (and in this app) and reports
-/// press and release. Global monitoring needs Input Monitoring permission.
+/// press and release. Global monitoring needs Accessibility permission.
 @MainActor
 final class KeyMonitor {
     private let hotkey: Hotkey
@@ -52,9 +52,18 @@ final class KeyMonitor {
     /// The monitor for other apps is installed. It gets events only with `canListenGlobally`.
     private(set) var hasGlobalMonitor = false
 
-    /// True when macOS lets this app see keys pressed in other apps: Input Monitoring (or
-    /// Accessibility) is on for it.
-    static var canListenGlobally: Bool { CGPreflightListenEventAccess() || AXIsProcessTrusted() }
+    /// True when macOS delivers keys pressed in other apps to an NSEvent global monitor,
+    /// which needs Accessibility for this app.
+    static var canListenGlobally: Bool { AXIsProcessTrusted() }
+
+    /// Shows the system Accessibility prompt, which links to System Settings.
+    static func requestAccessibility() {
+        // The string value of kAXTrustedCheckOptionPrompt; the global is not concurrency-safe.
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
+    /// Input Monitoring: secondary, some macOS versions also ask for it for key events.
+    static var hasInputMonitoring: Bool { CGPreflightListenEventAccess() }
 
     /// Shows the system prompt for Input Monitoring, once; later it only lists the app there.
     static func requestListenAccess() {

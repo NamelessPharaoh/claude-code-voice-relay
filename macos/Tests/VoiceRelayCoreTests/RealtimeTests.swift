@@ -14,7 +14,7 @@ private let sendTask = ToolSpec(
 
 private func opened(_ socket: FakeSocket, timeout: Duration = .seconds(2)) async throws -> RealtimeConnection {
     let connection = RealtimeConnection(
-        transport: socket, apiKey: "test-key", model: "eleven_realtime_v1_mini", ackTimeout: timeout)
+        transport: socket, apiKey: "test-key", model: "eleven_realtime_v1_mini", speed: 1.1, ackTimeout: timeout)
     try await connection.open(instructions: "Relay.", tools: [sendTask], voice: "voice-1")
     return connection
 }
@@ -37,6 +37,7 @@ private func opened(_ socket: FakeSocket, timeout: Duration = .seconds(2)) async
     let audio = try #require(session["audio"] as? [String: Any])
     let output = try #require(audio["output"] as? [String: Any])
     #expect(output["voice"] as? String == "voice-1")
+    #expect(output["speed"] as? Double == 1.1)
     let input = try #require(audio["input"] as? [String: Any])
     #expect(input["turn_detection"] is NSNull, "push-to-talk: no server turn detection")
     await connection.close()

@@ -19,9 +19,17 @@ Realtime line. Note what each run costs.
 
 - [ ] Remove the key (Settings › ElevenLabs API key › Remove), quit, then open the app. The
       "Set up voice-relay" window opens.
-- [ ] Microphone, Speech recognition, Input Monitoring: each **Allow** or **Open Settings** button
-      shows the system prompt or the right System Settings pane. Each step turns green within a
-      second of being granted.
+- [ ] Microphone, Speech recognition, Accessibility, Input Monitoring: each **Allow** or **Open
+      Settings** button shows the system prompt or the right System Settings pane. Each step turns
+      green within a second of being granted.
+- [ ] Both key grants at runtime, on the built app (`build/VoiceRelay.app`, ad-hoc signed): turn
+      Accessibility on and Input Monitoring off, quit and reopen, then hold the talk key in another
+      app (TextEdit). Note whether the pill appears. Repeat with Accessibility off and Input
+      Monitoring on, then with both on. The talk key must work in other apps with both on, and the
+      icon must be red ("cannot see the talk key") with Accessibility off. Record which grant
+      your macOS version actually needs.
+- [ ] Settings › Talk key › Shortcut… › Record, then press Space alone. The shortcut is not saved
+      and a red line explains why. ⌥Space and F13 are saved.
 - [ ] With the talk key set to Fn and "Press 🌐 key to" set to anything else, the Fn step shows
       "System Settings › Keyboard › Press 🌐 key to: Do Nothing". After you change it, the step
       turns green.
@@ -36,7 +44,7 @@ Realtime line. Note what each run costs.
 - [ ] With two sessions linked (`/voice-relay` in two Claude Code windows), the number reads 2.
 - [ ] Blue while a session runs a turn. Green while the voice line is open (from key down until
       the line closes after the idle grace). Orange while a session waits for a permission. Red
-      (triangle) with no key, with Input Monitoring off, with Fn not set to "Do Nothing", or after a
+      (triangle) with no key, with Accessibility off, with Fn not set to "Do Nothing", or after a
       failed open. Red wins over orange, orange over green, green over blue.
 
 ### Panel
