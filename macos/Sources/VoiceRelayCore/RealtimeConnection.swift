@@ -12,6 +12,7 @@ public enum RealtimeError: Error, Equatable, Sendable {
     case timedOut
     case closed(code: Int, reason: String)
     case notOpen
+    case server(String)
 }
 
 /// ElevenLabs Realtime session (OpenAI GA Realtime wire protocol).
@@ -29,7 +30,8 @@ public actor RealtimeConnection {
     private var voice = ""
     private var pump: Task<Void, Never>?
     private var seen: Set<String> = []
-    private var waiter: (id: Int, type: String, continuation: CheckedContinuation<Void, Error>)?
+    private var waiters: [(id: Int, type: String, continuation: CheckedContinuation<Void, Error>)] = []
+    private var pendingError: String?
     private var nextWaiterID = 0
     private var closure: (code: Int, reason: String)?
     private var isOpen = false
@@ -45,6 +47,7 @@ public actor RealtimeConnection {
     public func open(instructions: String, tools: [ToolSpec], voice: String) async throws {
         self.tools = tools
         self.voice = voice
+        pendingError = nil
         let url = URL(string: "wss://api.elevenlabs.io/v1/convai/realtime?model=\(model)")!
         try await transport.connect(url: url, headers: ["xi-api-key": apiKey])
         pump = Task { [weak self] in await self?.runPump() }
@@ -60,6 +63,7 @@ public actor RealtimeConnection {
 
     public func update(instructions: String) async throws {
         guard isOpen else { throw RealtimeError.notOpen }
+        pendingError = nil
         try await sendSessionUpdate(instructions: instructions)
     }
 
@@ -151,9 +155,11 @@ public actor RealtimeConnection {
     private func handle(_ raw: String) {
         let (type, event) = parseServerFrame(raw)
         seen.insert(type)
-        if let waiter, waiter.type == type {
-            self.waiter = nil
-            waiter.continuation.resume()
+        if type == "error", case .error(let message) = event {
+            pendingError = message
+            failWaiters(RealtimeError.server(message))
+        } else if let index = waiters.firstIndex(where: { $0.type == type }) {
+            waiters.remove(at: index).continuation.resume()
         }
         continuation.yield(event)
     }
@@ -163,10 +169,7 @@ public actor RealtimeConnection {
         let text = displayCloseReason(code: code, serverReason: reason)
         closure = (code, text)
         isOpen = false
-        if let waiter {
-            self.waiter = nil
-            waiter.continuation.resume(throwing: RealtimeError.closed(code: code, reason: text))
-        }
+        failWaiters(RealtimeError.closed(code: code, reason: text))
         continuation.yield(.closed(code: code, reason: text))
         continuation.finish()
     }
@@ -174,6 +177,7 @@ public actor RealtimeConnection {
     // MARK: - Waiting
 
     private func waitFor(_ type: String) async throws {
+        if let pendingError { throw RealtimeError.server(pendingError) }
         if seen.contains(type) { return }
         if let closure { throw RealtimeError.closed(code: closure.code, reason: closure.reason) }
         nextWaiterID += 1
@@ -185,13 +189,18 @@ public actor RealtimeConnection {
         }
         defer { timer.cancel() }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            waiter = (id, type, cont)
+            waiters.append((id, type, cont))
         }
     }
 
     private func expire(_ id: Int) {
-        guard let waiter, waiter.id == id else { return }
-        self.waiter = nil
-        waiter.continuation.resume(throwing: RealtimeError.timedOut)
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: RealtimeError.timedOut)
+    }
+
+    private func failWaiters(_ error: RealtimeError) {
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.continuation.resume(throwing: error) }
     }
 }

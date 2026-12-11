@@ -12,10 +12,14 @@ final class FakeSocket: SocketTransport, @unchecked Sendable {
     private(set) var closeCalls = 0
 
     /// Reply `session.created` on connect and `session.updated` to each `session.update`.
-    let autoAck: Bool
+    var autoAck: Bool {
+        get { lock.withLock { _autoAck } }
+        set { lock.withLock { _autoAck = newValue } }
+    }
+    private var _autoAck: Bool
 
     init(autoAck: Bool = true) {
-        self.autoAck = autoAck
+        self._autoAck = autoAck
         let (stream, continuation) = AsyncThrowingStream<String, Error>.makeStream()
         self.continuation = continuation
         self.iterator = stream.makeAsyncIterator()

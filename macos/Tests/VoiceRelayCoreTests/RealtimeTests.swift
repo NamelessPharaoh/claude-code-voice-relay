@@ -164,3 +164,41 @@ private func nextEvent(_ connection: RealtimeConnection, skipping: (ServerEvent)
     #expect(closeReason(code: 4003) == "Realtime not enabled for this workspace")
     #expect(closeReason(code: 1006) == "Connection closed (code 1006)")
 }
+
+@Test func overlappingUpdatesBothComplete() async throws {
+    let socket = FakeSocket()
+    let connection = try await opened(socket)
+    async let first: Void = connection.update(instructions: "one")
+    async let second: Void = connection.update(instructions: "two")
+    try await first
+    try await second
+    let updates = socket.sentJSON.filter { $0["type"] as? String == "session.update" }
+    #expect(updates.count == 3)
+    await connection.close()
+}
+
+@Test func serverErrorDuringOpenThrowsPromptlyWithMessage() async throws {
+    let socket = FakeSocket(autoAck: false)
+    socket.push(#"{"type":"session.created"}"#)
+    socket.push(#"{"type":"error","error":{"message":"bad session config"}}"#)
+    let connection = RealtimeConnection(transport: socket, apiKey: "k", model: "m", ackTimeout: .seconds(5))
+    let start = ContinuousClock.now
+    await #expect(throws: RealtimeError.server("bad session config")) {
+        try await connection.open(instructions: "x", tools: [], voice: "v")
+    }
+    #expect(ContinuousClock.now - start < .seconds(2))
+}
+
+@Test func serverErrorDuringUpdateThrowsPromptlyWithMessage() async throws {
+    let socket = FakeSocket()
+    let connection = RealtimeConnection(transport: socket, apiKey: "k", model: "m", ackTimeout: .seconds(5))
+    try await connection.open(instructions: "x", tools: [], voice: "v")
+    socket.autoAck = false
+    let start = ContinuousClock.now
+    let pending = Task { try await connection.update(instructions: "z") }
+    try await Task.sleep(for: .milliseconds(50))
+    socket.push(#"{"type":"error","error":{"message":"rejected"}}"#)
+    await #expect(throws: RealtimeError.server("rejected")) { try await pending.value }
+    #expect(ContinuousClock.now - start < .seconds(2))
+    await connection.close()
+}
