@@ -1,4 +1,4 @@
-import type { EngineInterface, PluginOptions, Register } from 'claude-code'
+import type { EngineInterface, NextBudget, PermissionRequestDecision, PluginOptions, Register } from 'claude-code'
 
 const RETRY_MS = 5000
 const START_MS = 600_000 // the first start installs the server
@@ -12,8 +12,16 @@ const STOPPED =
   'The operator stopped the previous request before it finished. Resume it only if this prompt asks for it.'
 const ABORTED = '(The operator stopped this turn before it finished.)'
 const UV = 'https://docs.astral.sh/uv/getting-started/installation/'
+const APP_ID = 'dev.voice-relay.app'
+const PROBE_MS = 5000
+const APP_START_MS = 10_000
+const APP_QUIT_MS = 5000
+const HEALTH_MS = 500
+const PERMISSION_HOLD_SECONDS = 30 // the app's permissionHoldSeconds default
+const BUDGET_SPARE_MS = 1000 // own time the hook keeps after the hold, to answer
+const DENIED = 'Denied by voice'
 
-type Command = { kind: 'task' | 'abort' | 'context'; text: string }
+type Command = { kind: 'task' | 'abort' | 'context' | 'decision'; text: string }
 type Reply = { status: number; text: string }
 type Link = {
   on: boolean
@@ -24,6 +32,8 @@ type Link = {
   headers?: Record<string, string>
   running?: string
   stopped?: boolean
+  app?: boolean // linked through the menu bar app, the one server that sends decisions
+  decide?: (text?: string) => void // the permission prompt waiting for a voice decision
 }
 
 export const register: Register = (on, options) => {
@@ -33,10 +43,10 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     await $.command.register({
       name: 'voice-relay',
-      description: 'Talk to this session by voice. /voice-relay settings, off, quit.',
-      argumentHint: '[settings|off|quit]',
+      description: 'Talk to this session by voice. /voice-relay settings, classic, off, quit.',
+      argumentHint: '[settings|classic|off|quit]',
     })
-    if ((await $.env.get('VOICE_RELAY_LINK')) === '1') void connect($, link, options)
+    if ((await $.env.get('VOICE_RELAY_LINK')) === '1') void installed($).then(app => connect($, link, options, app))
     return started
   })
 
@@ -45,19 +55,26 @@ export const register: Register = (on, options) => {
     if (args === 'off' || args === 'quit') {
       link.attempt += 1
       link.on = false
+      link.decide?.()
       $.ui.status(undefined)
       void call($, link, args === 'quit' ? '/desktop/quit' : '/claude/unlink', {})
       return { text: args === 'quit' ? 'The voice server stops for all sessions.' : 'Voice link off in this session.' }
     }
     if (args === 'settings') {
       void settings($, link, options)
-      return { text: `Settings open at ${link.base}/settings.` }
+      return { text: 'Voice relay settings opening.' }
     }
-    void connect($, link, options)
-    return { text: `Voice link starting. The voice window opens at ${link.base}/voice.` }
+    if (args === 'classic') {
+      void classic($, link, options)
+      return { text: `Voice link starting on the classic server. The voice window opens at ${link.base}/voice.` }
+    }
+    const app = await installed($)
+    void connect($, link, options, app)
+    return { text: app ? 'Voice link starting in the menu bar app.' : `Voice link starting. The voice window opens at ${link.base}/voice.` }
   }).catch(() => ({ text: 'The voice link did not start. Run /voice-relay again.' }))
 
   on('session.end', async ($, e, next) => {
+    link.decide?.()
     if (link.on) await call($, link, '/claude/unlink', {})
     // after /clear the process goes on under a new session id: nothing of this link holds
     Object.assign(link, { on: false, attempt: link.attempt + 1, name: undefined, headers: undefined, running: undefined, stopped: false })
@@ -89,11 +106,19 @@ export const register: Register = (on, options) => {
   })
 
   on('classic.PermissionRequest', async ($, e, next) => {
-    const decided = await next(e)
-    if (link.on && e.agent_id === undefined && decided.decision === undefined) {
-      void call($, link, '/claude/waiting', { action: `${e.tool_name} ${target(e.tool_input)}`.trim() }).catch(() => undefined)
+    if (!link.on || e.agent_id !== undefined) return next(e)
+    const action = `${e.tool_name} ${target(e.tool_input)}`.trim()
+    if (!link.app || link.decide !== undefined) {
+      // the classic server sends no decisions, and one prompt at a time waits for one: today's order
+      const decided = await next(e)
+      if (decided.decision === undefined) void call($, link, '/claude/waiting', { action }).catch(() => undefined)
+      return decided
     }
-    return decided
+    await call($, link, '/claude/waiting', { action })
+    const said = verdict(await hold($, link, next.signal, next.budget))
+    const decided = await next(e)
+    // a voice allow never lifts a deny from beneath
+    return said === undefined || decided.decision?.behavior === 'deny' ? decided : { ...decided, decision: said }
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -107,21 +132,51 @@ export const register: Register = (on, options) => {
 }
 
 /** Links the session and opens the voice window, which asks for any missing key itself. */
-async function connect($: EngineInterface, link: Link, options: PluginOptions): Promise<void> {
+async function connect($: EngineInterface, link: Link, options: PluginOptions, app: boolean): Promise<void> {
   const attempt = ++link.attempt
   link.on = false
-  if (!(await ready($, link, options)) || link.attempt !== attempt || !(await linkSession($, link))) return
+  if (!(await ready($, link, options, app)) || link.attempt !== attempt || !(await linkSession($, link))) return
   link.on = true
   if (!link.polling) void poll($, link)
   await call($, link, '/desktop/open', { page: 'client' })
 }
 
 async function settings($: EngineInterface, link: Link, options: PluginOptions): Promise<void> {
-  if (await ready($, link, options)) await call($, link, '/desktop/open', { page: 'settings' })
+  if (await ready($, link, options, await installed($))) await call($, link, '/desktop/open', { page: 'settings' })
 }
 
-async function ready($: EngineInterface, link: Link, options: PluginOptions): Promise<boolean> {
-  return (await up($, link)) || (await start($, options))
+/** Stops the menu bar app (or whatever server answers), then links through the Python server. */
+async function classic($: EngineInterface, link: Link, options: PluginOptions): Promise<void> {
+  if (await up($, link)) {
+    await call($, link, '/desktop/quit', {})
+    if (!(await waitFor($, async () => !(await up($, link)), APP_QUIT_MS))) {
+      $.ui.status('the voice app did not quit. Quit it from the menu bar, then run /voice-relay classic.')
+      return
+    }
+  }
+  await connect($, link, options, false)
+}
+
+/** The menu bar app when it is installed, else the Python server. */
+async function ready($: EngineInterface, link: Link, options: PluginOptions, app: boolean): Promise<boolean> {
+  link.app = app
+  if (!app) return (await up($, link)) || (await start($, options))
+  $.ui.status('starting the voice app')
+  const opened = await $.process.run(['open', '-b', APP_ID], { timeoutMs: PROBE_MS }).catch(() => undefined)
+  if (opened?.exitCode === 0 && (await waitFor($, () => up($, link), APP_START_MS))) return true
+  $.ui.status('the voice app did not answer. Run /voice-relay again, or /voice-relay classic.')
+  return false
+}
+
+/**
+ * True when an app with the bundle id is installed. Spotlight finds it by bundle id; `open -Ra` matches a
+ * name and opens a Finder window. `mdfind` exits 0 on a miss too, with nothing on stdout.
+ */
+async function installed($: EngineInterface): Promise<boolean> {
+  const found = await $.process
+    .run(['mdfind', `kMDItemCFBundleIdentifier == '${APP_ID}'`], { timeoutMs: PROBE_MS })
+    .catch(() => undefined)
+  return found?.exitCode === 0 && found.stdout.trim() !== ''
 }
 
 async function start($: EngineInterface, options: PluginOptions): Promise<boolean> {
@@ -185,9 +240,47 @@ async function run($: EngineInterface, command: Command, link: Link): Promise<vo
     void $.prompt.submit({ text: command.text, asUser: true }).catch(() => $.ui.status('a voice task failed'))
   } else if (command.kind === 'context') {
     await call($, link, '/claude/context', { history: await history($) })
-  } else if (link.running !== undefined) {
+  } else if (command.kind === 'decision') {
+    link.decide?.(command.text) // with no prompt waiting, a decision is dropped
+  } else if (command.kind === 'abort' && link.running !== undefined) {
     await $.turn.abort({ turnId: link.running })
     link.stopped = true
+  }
+}
+
+/**
+ * Waits for the voice decision on the waiting prompt, at most PERMISSION_HOLD_SECONDS. The hook's own-time
+ * budget runs on through the wait (only `$` calls stop it), so the hold also ends before the budget does.
+ */
+function hold($: EngineInterface, link: Link, signal: AbortSignal, budget: NextBudget): Promise<string | undefined> {
+  const ms = Math.min(PERMISSION_HOLD_SECONDS * 1000, budget.remainingMs - BUDGET_SPARE_MS)
+  if (ms <= 0 || signal.aborted) return Promise.resolve(undefined)
+  return new Promise(resolve => {
+    const done = (text?: string) => {
+      timer.cancel()
+      signal.removeEventListener('abort', ended)
+      if (link.decide === done) link.decide = undefined
+      resolve(text)
+    }
+    const ended = () => done()
+    const timer = $.clock.after(ms, ended)
+    signal.addEventListener('abort', ended)
+    link.decide = done
+  })
+}
+
+function verdict(text: string | undefined): PermissionRequestDecision | undefined {
+  if (text === 'allow') return { behavior: 'allow' }
+  if (text === 'deny') return { behavior: 'deny', message: DENIED }
+  return undefined
+}
+
+/** Checks `ready` every HEALTH_MS until it holds, at most `ms`. */
+async function waitFor($: EngineInterface, ready: () => Promise<boolean>, ms: number): Promise<boolean> {
+  for (let waited = 0; ; waited += HEALTH_MS) {
+    if (await ready()) return true
+    if (waited >= ms) return false
+    await pause($, HEALTH_MS)
   }
 }
 

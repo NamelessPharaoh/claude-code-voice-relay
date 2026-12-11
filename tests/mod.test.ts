@@ -2,13 +2,19 @@ import { expect, mock, test } from 'claude-code/testing'
 
 type Reply = { status: number; text: string }
 
-function setup(on: any, replies: Reply[], env: Record<string, string> = {}) {
+type Machine = { installed?: boolean; up?: boolean; decision?: string }
+
+function setup(on: any, replies: Reply[], env: Record<string, string> = {}, machine: Machine = {}) {
   const started: { argv: readonly string[]; env?: Record<string, string> }[] = []
+  const ran: string[] = []
   const submitted: { text: string; asUser?: boolean }[] = []
   const opened: string[] = []
   const linked: string[] = []
   const calls: string[] = []
-  const state = { up: false, id: 'session-1' }
+  const state = { up: machine.up === true, id: 'session-1' }
+  const done = (exitCode: number, stdout = '') => ({
+    value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  })
 
   on('session.start', () => ({ cwd: '/work/shop' }))
   on('session.end', ($: any, e: any) => ({ sessionId: e.sessionId }))
@@ -19,9 +25,16 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}) {
   on('session.id', () => ({ value: state.id }))
   on('session.cwd', () => ({ value: '/work/shop' }))
   on('process.run', ($: any, e: any) => {
+    ran.push(e.argv.join(' '))
+    if (e.argv[0] === 'mdfind') return done(0, machine.installed ? '/Applications/VoiceRelay.app\n' : '')
+    if (e.argv[0] === 'open') {
+      if (!machine.installed) return done(1)
+      state.up = true
+      return done(0)
+    }
     started.push({ argv: e.argv, env: e.init?.env })
     state.up = true
-    return { value: { exitCode: 0, stdout: 'started', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return done(0, 'started')
   })
   on('prompt.submit', ($: any, e: any) => {
     submitted.push({ text: e.text, asUser: e.origin.kind === 'plugin' ? e.origin.asUser : undefined })
@@ -43,10 +56,14 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}) {
       opened.push(JSON.parse(e.init.body).page)
       return reply(204)
     }
+    if (path === '/desktop/quit') state.up = false
+    if (path === '/claude/waiting' && machine.decision !== undefined) {
+      replies.push({ status: 200, text: JSON.stringify({ kind: 'decision', text: machine.decision }) })
+    }
     const next = path === '/claude/next' ? (replies.shift() ?? { status: 503, text: '' }) : { status: 204, text: '' }
     return reply(next.status, next.text)
   })
-  return { started, submitted, opened, linked, calls, state }
+  return { started, ran, submitted, opened, linked, calls, state }
 }
 
 function command(args: string) {
@@ -113,6 +130,104 @@ test('a session started with VOICE_RELAY_LINK=1 links with no command', { option
   await clock.advance(2000)
   await clock.settle()
   expect(run.linked).toEqual(['shop /work/shop'])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('/voice-relay launches the menu bar app when it is installed', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+
+  expect(run.ran).toContain('open -b dev.voice-relay.app')
+  expect(run.started).toEqual([])
+  expect(run.linked).toEqual(['shop /work/shop'])
+  expect(run.opened).toEqual(['client'])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('/voice-relay classic stops the app and starts the server', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true, up: true })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command('classic'))
+  await clock.advance(2000)
+  await clock.settle()
+
+  expect(run.calls).toContain('/desktop/quit session-1')
+  expect(run.ran.filter(line => line.startsWith('open'))).toEqual([])
+  expect(run.started).toHaveLength(1)
+  expect(run.started[0]?.argv.slice(-2)).toEqual(['voice-relay', 'start'])
+  expect(run.linked).toEqual(['shop /work/shop'])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('a voice decision answers a permission prompt', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true, decision: 'allow' })
+  const beneath: string[] = []
+  on('classic.PermissionRequest', () => {
+    beneath.push(run.calls.at(-1) ?? '')
+    return {}
+  })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  const asked = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  await clock.settle()
+  expect(run.calls).toContain('/claude/waiting session-1')
+  expect(beneath).toEqual([])
+  await clock.advance(5000)
+
+  expect((await asked).decision).toEqual({ behavior: 'allow' })
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('a voice deny answers a permission prompt', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  setup(on, [], {}, { installed: true, decision: 'deny' })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  const asked = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } })
+  await clock.settle()
+  await clock.advance(5000)
+
+  expect((await asked).decision).toEqual({ behavior: 'deny', message: 'Denied by voice' })
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('no decision in time falls through to the screen', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true })
+  const beneath: string[] = []
+  on('classic.PermissionRequest', () => {
+    beneath.push('screen')
+    return {}
+  })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  const asked = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  await clock.settle()
+  expect(run.calls).toContain('/claude/waiting session-1')
+  await clock.advance(29_000)
+  expect(beneath).toEqual([])
+  await clock.advance(1_000)
+
+  expect((await asked).decision).toBeUndefined()
+  expect(beneath).toEqual(['screen'])
   await $.command.run(command('off'))
   await clock.settle()
 })
