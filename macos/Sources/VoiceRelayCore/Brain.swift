@@ -4,9 +4,13 @@ import Foundation
 /// Claude Code news it hears, and the safety gates, kept in code rather than left to the prompt.
 ///
 /// News lifecycle: `handle(_:)` keeps news from the bridge and says how urgent it is. `takeNews()`
-/// moves what is due into the news block that `instructions()` renders, and returns it; the block
-/// holds that news until the next `takeNews()`. So call `takeNews()` before each session update:
-/// news told once leaves the block, news not yet due or not yet taken stays kept (closed or muted).
+/// moves what is due into the news block that `instructions()` renders, and returns the block; call
+/// it only when the news trigger follows. The block keeps that news, and adds later takes to it,
+/// until `newsTold()` (call it once the news response ended). News not yet due or not yet taken
+/// stays kept, also while the line is closed or muted.
+///
+/// Turns: call `record(_:)` once per operator turn, with the final transcript. A risky task waits
+/// for a yes in a later turn than the one that asked for it, and a later "no" turn drops it.
 public actor Brain {
     /// The hook's final text for a turn the operator stopped.
     public static let stoppedAnswer = "(The operator stopped this turn before it finished.)"
@@ -40,6 +44,7 @@ public actor Brain {
     private var news: String?
     private var histories: [String: String] = [:]
     private var names: [String: String] = [:]
+    private var turn = 0
     private var stopping: Set<String> = []
     private var restarting: Set<String> = []
 
@@ -74,7 +79,7 @@ public actor Brain {
             await registry.wantHistory(id: info.id)
             return .none
         case .unlinked(let id):
-            drop(id, kinds: [.answer, .waiting, .typed])
+            drop(id, kinds: [.waiting])
             histories[id] = nil
             stopping.remove(id)
             restarting.remove(id)
@@ -111,9 +116,9 @@ public actor Brain {
         }
     }
 
-    /// Moves the news that is due into the news block and returns it, or nil when none is due.
-    /// Answers, waiting and typed text are always due; progress once `narrationSeconds` passed
-    /// since the last narration (the first batch at once).
+    /// Moves the news that is due into the news block and returns the whole block, or nil when no
+    /// news is due. Answers, waiting and typed text are always due; progress once `narrationSeconds`
+    /// passed since the last narration (the first batch at once).
     public func takeNews() -> String? {
         var parts = items.map(\.text)
         items.removeAll()
@@ -122,8 +127,14 @@ public actor Brain {
             progress.removeAll()
             lastNarrated = clock.now
         }
-        news = parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+        guard !parts.isEmpty else { return nil }
+        news = ((news.map { [$0] } ?? []) + parts).joined(separator: "\n\n")
         return news
+    }
+
+    /// Empties the news block: the operator heard it.
+    public func newsTold() {
+        news = nil
     }
 
     /// When the kept progress is due, or nil when none is kept.
@@ -133,8 +144,13 @@ public actor Brain {
         return lastNarrated.advanced(by: .seconds(settings.narrationSeconds))
     }
 
-    /// Adds an exchange to the recap; keeps the last `recapLimit`.
+    /// Ends an operator turn: adds it to the recap (keeps the last `recapLimit`), and drops a risky
+    /// task an earlier turn asked for when this one said no.
     public func record(_ exchange: Exchange) {
+        if let pending = pendingRisky, pending.turn < turn, saidNo(exchange.operatorText) {
+            pendingRisky = nil
+        }
+        turn += 1
         recap.append(exchange)
         if recap.count > Self.recapLimit { recap.removeFirst(recap.count - Self.recapLimit) }
     }
@@ -151,8 +167,8 @@ public actor Brain {
         else { return "not run: the arguments are not a JSON object" }
         switch name {
         case "send_task": return await sendTask(args, words: operatorWords)
-        case "abort": return await abort(args, words: operatorWords)
-        case "open_session": return await openSession(args, words: operatorWords)
+        case "abort": return await abort(args)
+        case "open_session": return await openSession(args)
         case "approve": return await approve(args, words: operatorWords)
         default: return "not run: no tool is named \(name)"
         }
@@ -181,7 +197,7 @@ public actor Brain {
         pendingRisky = nil
         if let pending, pending.isSame(text), await aims(spoken, at: pending) {
             if saidNo(words) { return "not sent: the operator said no" }
-            guard saidYes(words), words != pending.words else {
+            guard saidYes(words), turn > pending.turn else {
                 if pendingRisky == nil { pendingRisky = pending }
                 return Self.confirmFirst
             }
@@ -194,13 +210,13 @@ public actor Brain {
         case .failure(let error): return "not sent: \(error)"
         }
         if isRisky(text) {
-            pendingRisky = PendingTask(text: text, target: .session(id), words: words)
+            pendingRisky = PendingTask(text: text, target: .session(id), turn: turn)
             return Self.confirmFirst
         }
         return await send(text, to: id)
     }
 
-    private func abort(_ args: [String: Any], words: String) async -> String {
+    private func abort(_ args: [String: Any]) async -> String {
         let id: String
         switch await registry.find(string(args, "session")) {
         case .success(let found): id = found
@@ -212,7 +228,7 @@ public actor Brain {
         let then = string(args, "then")
         if then.isEmpty { return sent }
         if isRisky(then) {
-            pendingRisky = PendingTask(text: then, target: .session(id), words: words)
+            pendingRisky = PendingTask(text: then, target: .session(id), turn: turn)
             return "\(sent). The new instructions are not sent: \(Self.confirmFirst)"
         }
         restarting.insert(id)
@@ -221,7 +237,7 @@ public actor Brain {
         return "\(sent), and the new instructions after it"
     }
 
-    private func openSession(_ args: [String: Any], words: String) async -> String {
+    private func openSession(_ args: [String: Any]) async -> String {
         let task = string(args, "task")
         let resume = args["resume"] as? Bool == true
         let folder: URL
@@ -242,7 +258,7 @@ public actor Brain {
         }
         if task.isEmpty { return result }
         if isRisky(task) {
-            pendingRisky = PendingTask(text: task, target: .folder(folder.path), words: words)
+            pendingRisky = PendingTask(text: task, target: .folder(folder.path), turn: turn)
             return "\(result) The task is not sent: \(Self.confirmFirst)"
         }
         await registry.hold(folder: folder.path, text: Instructions.quote(task))
@@ -278,7 +294,7 @@ public actor Brain {
         }
         pendingRisky = nil
         if !allow || saidNo(words) { return "not sent: the operator said no" }
-        guard saidYes(words), words != pending.words else {
+        guard saidYes(words), turn > pending.turn else {
             if pendingRisky == nil { pendingRisky = pending }
             return Self.confirmFirst
         }

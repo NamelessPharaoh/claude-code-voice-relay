@@ -60,8 +60,8 @@ public struct PendingTask: Equatable, Sendable {
 
     public var text: String
     public var target: Target
-    /// The operator's words in the turn that asked for it. The yes must come in another turn.
-    public var words: String
+    /// The operator turn that asked for it (see `Brain.record`). The yes must come in a later turn.
+    var turn: Int
 
     /// True when `text` is this task, said again: case, spaces and punctuation do not count.
     func isSame(_ other: String) -> Bool {

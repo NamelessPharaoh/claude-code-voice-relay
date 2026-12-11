@@ -57,6 +57,11 @@ private func json(_ object: [String: Any]) -> String {
         await brain.callTool(name: name, arguments: json(arguments), duringNews: news, operatorWords: words)
     }
 
+    /// Ends an operator turn, as the line controller does after each reply.
+    private func turn(_ said: String, _ reply: String = "ok") async {
+        await brain.record(Exchange(operatorText: said, assistantText: reply))
+    }
+
     private func running(_ id: String) async -> Bool {
         await registry.all().first { $0.id == id }?.running ?? false
     }
@@ -181,9 +186,30 @@ private func json(_ object: [String: Any]) -> String {
         #expect(backgroundStart < history && history < newsStart)
         #expect(text.components(separatedBy: "HISTORY-MARK").count == 2)
 
-        // Told news leaves the block at the next take.
-        #expect(await brain.takeNews() == nil)
+        // Told news leaves the block.
+        await brain.newsTold()
         #expect(!(await brain.instructions()).contains("ANSWER-MARK"))
+    }
+
+    @Test func toldNewsLeavesAndNewNewsWaits() async {
+        await link("shop")
+        _ = await brain.handle(.answer(id: "shop", text: "ANSWER-A"))
+        #expect(await brain.takeNews()?.contains("ANSWER-A") == true)
+        await brain.newsTold()
+        _ = await brain.handle(.answer(id: "shop", text: "ANSWER-B"))
+        let between = await brain.instructions()
+        #expect(between.hasSuffix(Instructions.newsTitle + "\n\n(none)"))
+        let next = await brain.takeNews() ?? ""
+        #expect(next.contains("ANSWER-B") && !next.contains("ANSWER-A"))
+    }
+
+    @Test func untoldNewsIsKeptWithNewNews() async {
+        await link("shop")
+        _ = await brain.handle(.answer(id: "shop", text: "ANSWER-A"))
+        _ = await brain.takeNews()
+        _ = await brain.handle(.answer(id: "shop", text: "ANSWER-B"))
+        let both = await brain.takeNews() ?? ""
+        #expect(both.contains("ANSWER-A") && both.contains("ANSWER-B"))
     }
 
     @Test func historyIsCappedAtTheRecentEnd() async {
@@ -224,6 +250,7 @@ private func json(_ object: [String: Any]) -> String {
         // The same response retried: the yes must come from a later turn.
         #expect(await call("send_task", ["text": "git push"], words: "go ahead and git push").hasPrefix("confirm first"))
 
+        await turn("go ahead and git push", "I'll send: git push. Go ahead?")
         let sent = await call("send_task", ["text": "Git push."], words: "yes go ahead")
         #expect(sent == "sent to shop")
         #expect(await next("shop") == Command(kind: .task, text: quote("git push")))
@@ -233,12 +260,14 @@ private func json(_ object: [String: Any]) -> String {
     @Test func riskyTaskNotSentOnNo() async {
         await link("shop")
         _ = await call("send_task", ["text": "delete the branch"], words: "delete the branch")
+        await turn("delete the branch")
         #expect(await call("send_task", ["text": "delete the branch"], words: "no, don't do it").hasPrefix("not sent"))
         #expect(await brain.pendingRisky == nil)
         #expect(await next("shop") == nil)
 
         // A yes for another task does not release a stale one.
         _ = await call("send_task", ["text": "push it"], words: "push it")
+        await turn("push it")
         #expect(await call("send_task", ["text": "run the tests"], words: "yes run the tests") == "sent to shop")
         #expect(await next("shop") == Command(kind: .task, text: quote("run the tests")))
         #expect(await brain.pendingRisky == nil)
@@ -260,6 +289,35 @@ private func json(_ object: [String: Any]) -> String {
         #expect(await next("shop") == Command(kind: .abort))
         #expect(await next("shop") == nil)
         #expect(await brain.pendingRisky?.text == "force push instead")
+    }
+
+    @Test func spokenNoWithoutToolCallDropsPending() async {
+        await link("shop")
+        _ = await call("send_task", ["text": "push it"], words: "push it")
+        await turn("push it", "I'll send: push it. Go ahead?")
+        await turn("no wait", "OK.")
+        #expect(await brain.pendingRisky == nil)
+        // A later yes, for something else, finds nothing to release.
+        #expect(await call("approve", ["allow": true], words: "yes").hasPrefix("not sent"))
+        #expect(await next("shop") == nil)
+    }
+
+    @Test func noInTheAskingTurnStillPends() async {
+        await link("shop")
+        _ = await call("send_task", ["text": "push it"], words: "no, just push it")
+        await turn("no, just push it", "I'll send: push it. Go ahead?")
+        #expect(await brain.pendingRisky?.text == "push it")
+    }
+
+    @Test func rephrasedConfirmDoesNotLockOut() async {
+        await link("shop")
+        _ = await call("send_task", ["text": "push it"], words: "push it")
+        await turn("push it", "I'll send: push it. Go ahead?")
+        // The confirming call says it differently: judged fresh, read back again.
+        #expect(await call("send_task", ["text": "push it now"], words: "yes") == "confirm first: read the task back and ask for a yes")
+        await turn("yes", "I'll send: push it now. Go ahead?")
+        #expect(await call("send_task", ["text": "push it now"], words: "yes") == "sent to shop")
+        #expect(await next("shop") == Command(kind: .task, text: quote("push it now")))
     }
 
     @Test func isRiskyMatchesKeywordsAsWords() {
@@ -319,6 +377,7 @@ private func json(_ object: [String: Any]) -> String {
 
     @Test func toolsAreTheFourNamed() {
         #expect(Brain.tools.map(\.name) == ["send_task", "abort", "open_session", "approve"])
+        #expect(JSONSerialization.isValidJSONObject(Brain.tools.map(\.wireObject)))
     }
 
     @Test func systemPromptCarriesTheNewsRule() throws {
