@@ -430,6 +430,35 @@ private func json(_ object: [String: Any]) -> String {
         #expect(await registry.all().first?.waiting == false)
     }
 
+    @Test func decisionNamesTheWaitingPrompt() async {
+        await link("shop")
+        await registry.setWaiting(id: "shop", true)
+        _ = await brain.handle(.waiting(id: "shop", action: "run a python check", prompt: "p1"))
+        #expect(await call("approve", ["allow": true], words: "yes approve") == "approved in shop")
+        #expect(await next("shop") == Command(kind: .decision, text: "allow:p1"))
+    }
+
+    @Test func aPromptOnTheScreenRefusesALateYes() async {
+        await link("shop")
+        await registry.setWaiting(id: "shop", true)
+        _ = await brain.handle(.waiting(id: "shop", action: "run a python check", prompt: "p1"))
+        await registry.setWaiting(id: "shop", false)  // the bridge does this on `cleared`
+        #expect(await brain.handle(.cleared(id: "shop", prompt: "p1")) == .none)
+
+        #expect(await call("approve", ["allow": true], words: "yes approve").hasPrefix("not sent"))
+        await brain.decide(session: "shop", allow: true)  // a click on a stale card
+        #expect(await next("shop") == nil)
+    }
+
+    @Test func clearingAnOlderPromptKeepsTheNewOne() async {
+        await link("shop")
+        await registry.setWaiting(id: "shop", true)
+        _ = await brain.handle(.waiting(id: "shop", action: "run a python check", prompt: "p2"))
+        _ = await brain.handle(.cleared(id: "shop", prompt: "p1"))
+        await brain.decide(session: "shop", allow: false)
+        #expect(await next("shop") == Command(kind: .decision, text: "deny:p2"))
+    }
+
     @Test func denyNeedsNoYes() async {
         await link("shop")
         await registry.setWaiting(id: "shop", true)

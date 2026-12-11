@@ -232,6 +232,13 @@ private func link(_ bridge: Bridge, name: String = "api", cwd: String = "", sess
         #expect(await bridge.nextEvent() == .waiting(id: "s1", action: "Bash git push"))
         #expect(await bridge.registry.all().first?.waiting == true)
 
+        try #expect(await call(bridge, "POST", "/claude/waiting", body: ["action": "Bash ls", "id": "p1"]).status == 204)
+        #expect(await bridge.nextEvent() == .waiting(id: "s1", action: "Bash ls", prompt: "p1"))
+        try #expect(
+            await call(bridge, "POST", "/claude/waiting", body: ["action": "", "id": "p1", "cleared": true]).status == 204)
+        #expect(await bridge.nextEvent() == .cleared(id: "s1", prompt: "p1"))
+        #expect(await bridge.registry.all().first?.waiting == false)
+
         try #expect(await call(bridge, "POST", "/claude/typed", body: ["text": "hello"]).status == 204)
         #expect(await bridge.nextEvent() == .typed(id: "s1", text: "hello"))
 

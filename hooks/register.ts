@@ -23,6 +23,7 @@ const DENIED = 'Denied by voice'
 
 type Command = { kind: 'task' | 'abort' | 'context' | 'decision'; text: string }
 type Reply = { status: number; text: string }
+type Waiter = { id: string; done: (verdict?: string) => void }
 type Link = {
   on: boolean
   polling: boolean
@@ -33,7 +34,7 @@ type Link = {
   running?: string
   stopped?: boolean
   app?: boolean // linked through the menu bar app, the one server that sends decisions
-  decide?: (text?: string) => void // the permission prompt waiting for a voice decision
+  waiter?: Waiter // the one permission prompt held for a voice decision
 }
 
 export const register: Register = (on, options) => {
@@ -55,7 +56,7 @@ export const register: Register = (on, options) => {
     if (args === 'off' || args === 'quit') {
       link.attempt += 1
       link.on = false
-      link.decide?.()
+      link.waiter?.done()
       $.ui.status(undefined)
       void call($, link, args === 'quit' ? '/desktop/quit' : '/claude/unlink', {})
       return { text: args === 'quit' ? 'The voice server stops for all sessions.' : 'Voice link off in this session.' }
@@ -74,7 +75,7 @@ export const register: Register = (on, options) => {
   }).catch(() => ({ text: 'The voice link did not start. Run /voice-relay again.' }))
 
   on('session.end', async ($, e, next) => {
-    link.decide?.()
+    link.waiter?.done()
     if (link.on) await call($, link, '/claude/unlink', {})
     // after /clear the process goes on under a new session id: nothing of this link holds
     Object.assign(link, { on: false, attempt: link.attempt + 1, name: undefined, headers: undefined, running: undefined, stopped: false })
@@ -106,16 +107,20 @@ export const register: Register = (on, options) => {
   })
 
   on('classic.PermissionRequest', async ($, e, next) => {
-    if (!link.on || e.agent_id !== undefined) return next(e)
+    // one prompt at a time is held for a voice decision; a second goes straight to the screen, unannounced
+    if (!link.on || e.agent_id !== undefined || link.waiter !== undefined) return next(e)
     const action = `${e.tool_name} ${target(e.tool_input)}`.trim()
-    if (!link.app || link.decide !== undefined) {
-      // the classic server sends no decisions, and one prompt at a time waits for one: today's order
+    if (!link.app) {
+      // the classic server sends no decisions: today's order
       const decided = await next(e)
       if (decided.decision === undefined) void call($, link, '/claude/waiting', { action }).catch(() => undefined)
       return decided
     }
-    await call($, link, '/claude/waiting', { action })
-    const said = verdict(await hold($, link, next.signal, next.budget))
+    const id = promptId()
+    await call($, link, '/claude/waiting', { action, id })
+    const said = verdict(await hold($, link, id, next.signal, next.budget))
+    // on the screen now: the app stops taking a voice decision for it
+    if (said === undefined) await call($, link, '/claude/waiting', { action: '', id, cleared: true })
     const decided = await next(e)
     // a voice allow never lifts a deny from beneath
     return said === undefined || decided.decision?.behavior === 'deny' ? decided : { ...decided, decision: said }
@@ -164,7 +169,7 @@ async function ready($: EngineInterface, link: Link, options: PluginOptions, app
   $.ui.status('starting the voice app')
   const opened = await $.process.run(['open', '-b', APP_ID], { timeoutMs: PROBE_MS }).catch(() => undefined)
   if (opened?.exitCode === 0 && (await waitFor($, () => up($, link), APP_START_MS))) return true
-  $.ui.status('the voice app did not answer. Run /voice-relay again, or /voice-relay classic.')
+  $.ui.status('the voice app did not answer. Run /voice-relay classic to use the Python voice server instead.')
   return false
 }
 
@@ -241,7 +246,9 @@ async function run($: EngineInterface, command: Command, link: Link): Promise<vo
   } else if (command.kind === 'context') {
     await call($, link, '/claude/context', { history: await history($) })
   } else if (command.kind === 'decision') {
-    link.decide?.(command.text) // with no prompt waiting, a decision is dropped
+    // `allow:<id>` or `deny:<id>`: it answers that prompt alone, and is dropped when it no longer waits
+    const [said, id] = command.text.split(':')
+    if (link.waiter !== undefined && link.waiter.id === id) link.waiter.done(said)
   } else if (command.kind === 'abort' && link.running !== undefined) {
     await $.turn.abort({ turnId: link.running })
     link.stopped = true
@@ -252,21 +259,29 @@ async function run($: EngineInterface, command: Command, link: Link): Promise<vo
  * Waits for the voice decision on the waiting prompt, at most PERMISSION_HOLD_SECONDS. The hook's own-time
  * budget runs on through the wait (only `$` calls stop it), so the hold also ends before the budget does.
  */
-function hold($: EngineInterface, link: Link, signal: AbortSignal, budget: NextBudget): Promise<string | undefined> {
+function hold($: EngineInterface, link: Link, id: string, signal: AbortSignal, budget: NextBudget): Promise<string | undefined> {
   const ms = Math.min(PERMISSION_HOLD_SECONDS * 1000, budget.remainingMs - BUDGET_SPARE_MS)
   if (ms <= 0 || signal.aborted) return Promise.resolve(undefined)
   return new Promise(resolve => {
-    const done = (text?: string) => {
-      timer.cancel()
-      signal.removeEventListener('abort', ended)
-      if (link.decide === done) link.decide = undefined
-      resolve(text)
+    const waiter: Waiter = {
+      id,
+      done: said => {
+        timer.cancel()
+        signal.removeEventListener('abort', ended)
+        if (link.waiter === waiter) link.waiter = undefined
+        resolve(said)
+      },
     }
-    const ended = () => done()
+    const ended = () => waiter.done()
     const timer = $.clock.after(ms, ended)
     signal.addEventListener('abort', ended)
-    link.decide = done
+    link.waiter = waiter
   })
+}
+
+/** An id for one held prompt, so a decision answers it and no other. */
+function promptId(): string {
+  return Math.random().toString(36).slice(2, 10)
 }
 
 function verdict(text: string | undefined): PermissionRequestDecision | undefined {
@@ -292,7 +307,7 @@ async function up($: EngineInterface, link: Link): Promise<boolean> {
 }
 
 /** One bridge call: a POST with a body, else a GET. Status 0 means no answer. */
-async function call($: EngineInterface, link: Link, path: string, body?: Record<string, string>): Promise<Reply> {
+async function call($: EngineInterface, link: Link, path: string, body?: Record<string, string | boolean>): Promise<Reply> {
   link.headers ??= await headers($)
   if (link.headers === undefined) return { status: 0, text: '' }
   const init = body === undefined ? { headers: link.headers } : { method: 'POST', headers: link.headers, body: JSON.stringify(body) }

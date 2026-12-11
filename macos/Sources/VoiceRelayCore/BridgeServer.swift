@@ -184,9 +184,16 @@ public final class BridgeServer: @unchecked Sendable {
         }
         router.post("claude/waiting") { request, _ in
             let id = try await self.linked(request)
-            let action = try self.string(try await self.body(request), "action")
+            let body = try await self.body(request)
+            let prompt = try self.string(body, "id", default: "")
+            if body["cleared"] as? Bool == true {
+                await self.registry.setWaiting(id: id, false)
+                self.events.yield(.cleared(id: id, prompt: prompt))
+                return noContent
+            }
+            let action = try self.string(body, "action")
             await self.registry.setWaiting(id: id, true)
-            self.events.yield(.waiting(id: id, action: action))
+            self.events.yield(.waiting(id: id, action: action, prompt: prompt))
             return noContent
         }
         router.post("claude/answer") { request, _ in

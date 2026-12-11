@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 type Reply = { status: number; text: string }
 
-type Machine = { installed?: boolean; up?: boolean; decision?: string }
+type Machine = { installed?: boolean; up?: boolean; answers?: boolean; decision?: string }
 
 function setup(on: any, replies: Reply[], env: Record<string, string> = {}, machine: Machine = {}) {
   const started: { argv: readonly string[]; env?: Record<string, string> }[] = []
@@ -11,6 +11,8 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
   const opened: string[] = []
   const linked: string[] = []
   const calls: string[] = []
+  const waiting: Record<string, unknown>[] = []
+  const statuses: string[] = []
   const state = { up: machine.up === true, id: 'session-1' }
   const done = (exitCode: number, stdout = '') => ({
     value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
@@ -19,7 +21,10 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
   on('session.start', () => ({ cwd: '/work/shop' }))
   on('session.end', ($: any, e: any) => ({ sessionId: e.sessionId }))
   on('command.register', ($: any, e: any) => ({ value: { command: e.name } }))
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.status', ($: any, e: any) => {
+    if (typeof e.text === 'string') statuses.push(e.text)
+    return { value: undefined }
+  })
   on('env.get', ($: any, e: any) => ({ value: env[e.name] ?? '/home/op' }))
   on('fs.read', () => ({ value: 'token-1\n' }))
   on('session.id', () => ({ value: state.id }))
@@ -29,7 +34,7 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
     if (e.argv[0] === 'mdfind') return done(0, machine.installed ? '/Applications/VoiceRelay.app\n' : '')
     if (e.argv[0] === 'open') {
       if (!machine.installed) return done(1)
-      state.up = true
+      state.up = machine.answers !== false
       return done(0)
     }
     started.push({ argv: e.argv, env: e.init?.env })
@@ -57,13 +62,17 @@ function setup(on: any, replies: Reply[], env: Record<string, string> = {}, mach
       return reply(204)
     }
     if (path === '/desktop/quit') state.up = false
-    if (path === '/claude/waiting' && machine.decision !== undefined) {
-      replies.push({ status: 200, text: JSON.stringify({ kind: 'decision', text: machine.decision }) })
+    if (path === '/claude/waiting') {
+      const body = JSON.parse(e.init.body)
+      waiting.push(body)
+      if (machine.decision !== undefined && body.cleared !== true) {
+        replies.push({ status: 200, text: JSON.stringify({ kind: 'decision', text: `${machine.decision}:${body.id}` }) })
+      }
     }
     const next = path === '/claude/next' ? (replies.shift() ?? { status: 503, text: '' }) : { status: 204, text: '' }
     return reply(next.status, next.text)
   })
-  return { started, ran, submitted, opened, linked, calls, state }
+  return { started, ran, submitted, opened, linked, calls, waiting, statuses, replies, state }
 }
 
 function command(args: string) {
@@ -228,6 +237,63 @@ test('no decision in time falls through to the screen', { options: { port: 7999 
 
   expect((await asked).decision).toBeUndefined()
   expect(beneath).toEqual(['screen'])
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('the app answers no health: the status line points to classic', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true, answers: false })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(11_000)
+
+  expect(run.started).toEqual([])
+  expect(run.linked).toEqual([])
+  expect(run.statuses.at(-1)).toContain('/voice-relay classic')
+})
+
+test('a second prompt while one is held goes to the screen unannounced', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  const first = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  await clock.settle()
+  const second = await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } })
+
+  expect(second.decision).toBeUndefined()
+  expect(run.waiting).toEqual([{ action: 'Bash npm test', id: expect.any(String) }])
+  await clock.advance(30_000)
+  await first
+  await $.command.run(command('off'))
+  await clock.settle()
+})
+
+test('a prompt that falls through is cleared in the app, and its late decision answers nothing', { options: { port: 7999 } }, async ($, on) => {
+  const clock = mock.clock(on)
+  const run = setup(on, [], {}, { installed: true })
+  on('classic.PermissionRequest', () => ({}))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work/shop' })
+  await $.command.run(command(''))
+  await clock.advance(2000)
+  await clock.settle()
+  const first = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm test' } })
+  await clock.settle()
+  await clock.advance(30_000)
+  expect((await first).decision).toBeUndefined()
+  const old = run.waiting[0]?.id
+  expect(run.waiting[1]).toEqual({ action: '', id: old, cleared: true })
+
+  const second = $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } })
+  await clock.settle()
+  expect(run.waiting[2]?.id).not.toBe(old)
+  run.replies.push({ status: 200, text: JSON.stringify({ kind: 'decision', text: `allow:${old}` }) })
+  await clock.advance(30_000)
+  expect((await second).decision).toBeUndefined()
   await $.command.run(command('off'))
   await clock.settle()
 })

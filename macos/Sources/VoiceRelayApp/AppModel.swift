@@ -268,8 +268,10 @@ final class AppModel {
             return
         case .progress(let id, let line):
             setDetail(id, line)
-        case .waiting(let id, let action):
+        case .waiting(let id, let action, _):
             setDetail(id, action)
+        case .cleared(let id, _):
+            setDetail(id, "the prompt is on the screen")
         case .answer(let id, let text):
             setDetail(id, text.split(separator: "\n").first.map(String.init) ?? "")
         case .unlinked(let id):

@@ -28,6 +28,8 @@ public actor Brain {
     }
 
     private let registry: SessionRegistry
+    /// The hook's id of each session's waiting permission prompt; a decision names it.
+    private var prompts: [String: String] = [:]
     private var settings: AppSettings
     private let opener: any SessionOpener
     private var rules: String
@@ -90,6 +92,7 @@ public actor Brain {
             return .none
         case .unlinked(let id):
             drop(id, kinds: [.waiting])
+            prompts[id] = nil
             histories[id] = nil
             stopping.remove(id)
             restarting.remove(id)
@@ -111,10 +114,17 @@ public actor Brain {
             }
             items.append(Item(id: id, kind: .answer, text: Instructions.answer(await name(of: id), text)))
             return .now
-        case .waiting(let id, let action):
+        case .waiting(let id, let action, let prompt):
+            prompts[id] = prompt
             drop(id, kinds: [])
             items.append(Item(id: id, kind: .waiting, text: Instructions.waiting(await name(of: id), action)))
             return .now
+        case .cleared(let id, let prompt):
+            if prompts[id] == prompt {
+                prompts[id] = nil
+                drop(id, kinds: [.waiting])
+            }
+            return .none
         case .typed(let id, let text):
             items.append(Item(id: id, kind: .typed, text: Instructions.typed(await name(of: id), text)))
             return .none
@@ -190,8 +200,13 @@ public actor Brain {
     }
 
     /// Answers a session's permission prompt (a voice approval or a click).
+    /// The decision names the prompt (`allow:<id>`), so it answers that prompt and no later one.
+    /// A prompt that went to the screen is no longer waiting, and gets nothing.
     public func decide(session id: String, allow: Bool) async {
-        await registry.send(id: id, Command(kind: .decision, text: allow ? "allow" : "deny"))
+        guard await registry.all().first(where: { $0.id == id })?.waiting == true else { return }
+        let verdict = allow ? "allow" : "deny"
+        let prompt = prompts.removeValue(forKey: id) ?? ""
+        await registry.send(id: id, Command(kind: .decision, text: prompt.isEmpty ? verdict : "\(verdict):\(prompt)"))
         await registry.setWaiting(id: id, false)
         drop(id, kinds: [.waiting])
     }
