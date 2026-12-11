@@ -265,6 +265,43 @@ import Testing
         await waitLog("nudge")
     }
 
+    // MARK: - Fix round 2
+
+    @Test func failingNewsUpdateDoesNotKeepLineOpen() async throws {
+        lines.failUpdates(100)
+        _ = await answer("NEWS-MARK")
+        await controller.news(.now)
+        await waitLog("update")
+        await controller.tick()
+        await controller.tick()
+        await waitPhase(.closed)
+        #expect(log.count("update") == 3)
+        #expect(log.count("nudge") == 0)
+        #expect(log.count("close") == 1)
+        #expect(await controller.status.error == "The Realtime server did not answer in time")
+        clock.advance(by: .seconds(59))
+        await controller.tick()
+        #expect(lines.count == 1, "news does not reopen the line during the hold")
+        clock.advance(by: .seconds(2))
+        await controller.tick()
+        await waitLog("nudge")
+        #expect(lines.count == 2)
+        #expect(lines.last?.instructions.last?.contains("NEWS-MARK") == true, "the news was kept")
+    }
+
+    @Test func errorEventsDoNotFeedWatchdog() async throws {
+        await controller.talkStarted()
+        await waitPhase(.open(talking: true))
+        await controller.talkStopped()
+        let line = try #require(lines.last)
+        clock.advance(by: .seconds(20))
+        line.emit(.error("conversation already has an active response"))
+        try await Task.sleep(for: .milliseconds(20))
+        clock.advance(by: .seconds(11))
+        await controller.tick()
+        await waitPhase(.closed)
+    }
+
     @Test func newsOpensLineAndNudges() async throws {
         #expect(await answer("NEWS-MARK") == .now)
         await controller.news(.now)

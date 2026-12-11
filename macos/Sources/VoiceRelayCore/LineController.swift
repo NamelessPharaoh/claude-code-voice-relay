@@ -111,6 +111,13 @@ public actor LineController {
     private var pendingNews = false
     /// The last open failed: news does not open the line again until new news or a press.
     private var holdNewsOpen = false
+    /// News updates that failed in a row on this line. At `maxFailedNewsUpdates` the line closes.
+    private var failedNewsUpdates = 0
+    /// After the line closed on failed news updates, news does not reopen it before this time.
+    private var newsReopenHoldUntil: ContinuousClock.Instant?
+
+    static let maxFailedNewsUpdates = 3
+    static let newsReopenHoldSeconds: Double = 60
 
     private var caption = ""
     private var error: String?
@@ -355,6 +362,7 @@ public actor LineController {
         idleSince = nil
         playbackEnds = nil
         lastActivity = nil
+        failedNewsUpdates = 0
     }
 
     // MARK: - Turns and replies
@@ -400,7 +408,7 @@ public actor LineController {
         guard due, canTellNews else { return }
         switch connection {
         case .closed:
-            guard !holdNewsOpen else { return }
+            guard !holdNewsOpen, newsReopenHoldUntil.map({ clock.now >= $0 }) ?? true else { return }
             // finishOpening tells the news once the line is open.
             await finishOpening(beginOpening())
         case .opening, .closing:
@@ -416,8 +424,9 @@ public actor LineController {
         guard let line else { return }
         let gen = generation
         pendingNews = false
-        // Not idle while the news is prepared: tick() must not close the line under it.
-        idleSince = nil
+        // Not idle while the news is prepared: tick() must not close the line under it. A retry
+        // after a failed update keeps the idle time, so failures cannot keep the line open.
+        if failedNewsUpdates == 0 { idleSince = nil }
         if await brain.takeNews() != nil { untoldBlock = true }
         guard untoldBlock else {
             markIdle()
@@ -431,10 +440,18 @@ public actor LineController {
         } catch {
             guard generation == gen else { return }
             self.error = describe(error)
-            markIdle()
+            failedNewsUpdates += 1
+            if failedNewsUpdates >= Self.maxFailedNewsUpdates {
+                // The news stays in the brain's block (never told); it is retried after the hold.
+                newsReopenHoldUntil = clock.now.advanced(by: .seconds(Self.newsReopenHoldSeconds))
+                await closeLine()
+            } else if idleSince == nil {
+                markIdle()
+            }
             return
         }
         guard generation == gen else { return }
+        failedNewsUpdates = 0
         guard canTellNews else {
             // The operator pressed meanwhile: the news (now in the block) waits for their turn.
             markIdle()
@@ -453,7 +470,8 @@ public actor LineController {
 
     private func handle(_ event: ServerEvent, generation gen: Int) async {
         guard gen == generation else { return }
-        lastActivity = clock.now
+        // A server error is no sign of life: it must not keep the watchdog from closing the line.
+        if case .error = event {} else { lastActivity = clock.now }
         switch event {
         case .audioDelta(let pcm):
             guard !cancelled else { return }
